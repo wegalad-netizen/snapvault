@@ -69,19 +69,53 @@ class Downloader(private val context: Context) {
                 val outFile = File(workDir, "o_${UUID.randomUUID()}.mp4")
                 var combinedDone = false
                 try {
-                    downloadRaw(format.videoUrl!!, format.videoHeaders, videoFile) { p, _ ->
-                        onProgress(p?.times(0.85f), "Downloading video…")
+                    try {
+                        downloadRaw(format.videoUrl!!, format.videoHeaders, videoFile) { p, _ ->
+                            onProgress(p?.times(0.85f), "Downloading video…")
+                        }
+                        downloadRaw(format.audioUrl!!, format.audioHeaders, audioFile) { p, _ ->
+                            onProgress(0.85f + (p ?: 0f) * 0.1f, "Downloading audio…")
+                        }
+                        onProgress(0.96f, "Merging HD video + audio…")
+                        remux(videoFile, audioFile, outFile)
+                        ensureActive()
+                        onProgress(0.99f, "Saving to gallery…")
+                        val copied = copyToMediaStore(outFile, fileName, mime, isAudio = false)
+                        combinedDone = true
+                        copied
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (mergeError: Exception) {
+                        // Some devices reject certain track combos (e.g. HEVC/MP3) in the
+                        // muxer. Fall back to the standard muxed stream (with sound)
+                        // instead of failing the whole download.
+                        val fallbacks = format.fallbackUrls.filter { it.isNotBlank() }
+                        if (fallbacks.isEmpty()) throw mergeError
+                        onProgress(null, "Merging failed — retrying with standard quality (with sound)…")
+                        var fallbackUri: Uri? = null
+                        var fallbackError: Exception? = null
+                        for (fbUrl in fallbacks) {
+                            val fbDest = partialFileFor(fbUrl)
+                            var fbDone = false
+                            try {
+                                downloadRaw(fbUrl, format.headers, fbDest) { p, _ ->
+                                    onProgress(p, "Downloading video…")
+                                }
+                                fallbackUri = copyToMediaStore(fbDest, fileName, mime, isAudio = false)
+                                fbDone = true
+                                break
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (fe: Exception) {
+                                fallbackError = fe
+                            } finally {
+                                if (fbDone) fbDest.delete()
+                            }
+                        }
+                        fallbackUri ?: throw IOException(
+                            "Merge failed (${mergeError.message}); fallback also failed (${fallbackError?.message})"
+                        )
                     }
-                    downloadRaw(format.audioUrl!!, format.audioHeaders, audioFile) { p, _ ->
-                        onProgress(0.85f + (p ?: 0f) * 0.1f, "Downloading audio…")
-                    }
-                    onProgress(0.96f, "Merging HD video + audio…")
-                    remux(videoFile, audioFile, outFile)
-                    ensureActive()
-                    onProgress(0.99f, "Saving to gallery…")
-                    val copied = copyToMediaStore(outFile, fileName, mime, isAudio = false)
-                    combinedDone = true
-                    copied
                 } finally {
                     // Partials stay on pause/cancel so a later resume continues; deleted only after success.
                     if (combinedDone) {

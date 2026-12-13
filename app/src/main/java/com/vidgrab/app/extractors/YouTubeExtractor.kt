@@ -204,6 +204,17 @@ object YouTubeExtractor {
             }
         }
 
+        // Give combined (split) formats a muxed-with-sound fallback in case
+        // merging tracks fails on a particular device.
+        val muxedFallbackUrl = formats.firstOrNull { it.kind == "Video" && it.url != null }?.url
+        if (muxedFallbackUrl != null) {
+            for (i in formats.indices) {
+                if (formats[i].isCombined) {
+                    formats[i] = formats[i].copy(fallbackUrls = listOf(muxedFallbackUrl))
+                }
+            }
+        }
+
         // De-duplicate by label+kind keeping the first (highest priority) entry.
         val seen = mutableSetOf<String>()
         val deduped = formats.filter { f -> seen.add("${f.label}|${f.kind}") }

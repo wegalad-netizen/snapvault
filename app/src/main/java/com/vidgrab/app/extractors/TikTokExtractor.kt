@@ -158,6 +158,8 @@ object TikTokExtractor {
         // The video's own sound track (used to mux HEVC video-only streams).
         val musicObject = item.optJSONObject("music")
         val musicUrl = flexibleString(musicObject?.opt("playUrl"))
+        // Standard muxed stream (with sound) — fallback if merging HEVC fails on-device.
+        val playAddrUrl = flexibleString(video?.opt("playAddr"))
 
         // Some TikTok bitrate streams are HEVC video-only (silent on their own);
         // detect them so they can be merged with the sound track instead.
@@ -207,7 +209,10 @@ object TikTokExtractor {
                             sizeBytes = size,
                             headers = dlHeaders,
                             videoHeaders = dlHeaders,
-                            audioHeaders = dlHeaders
+                            audioHeaders = dlHeaders,
+                            fallbackUrls = listOfNotNull(
+                                playAddrUrl?.takeIf { it.isNotBlank() && it != entry.urls.first() }
+                            )
                         )
                     )
                 } else {
@@ -227,7 +232,7 @@ object TikTokExtractor {
             }
         }
 
-        flexibleString(video?.opt("playAddr"))?.let { url ->
+        playAddrUrl?.let { url ->
             if (isHevcVideoOnly(url) && musicUrl != null) {
                 addFormat(
                     FormatOption(
