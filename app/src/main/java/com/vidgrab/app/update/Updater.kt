@@ -59,9 +59,9 @@ object Updater {
             "User-Agent" to "VidGrab/${localVersion(context)}",
             "Accept" to "application/vnd.github+json"
         )
-        val request = Request.Builder().url(url).headers(okhttp3.Headers.headersOf(
-            headers.entries.flatMap { listOf(it.key, it.value) }.toTypedArray()
-        )).get().build()
+        val requestBuilder = Request.Builder().url(url)
+        for ((k, v) in headers) requestBuilder.header(k, v)
+        val request = requestBuilder.get().build()
         val (_, body) = Net.fetchText(request)
         val json = JSONObject(body)
         val tag = json.optString("tag_name")
