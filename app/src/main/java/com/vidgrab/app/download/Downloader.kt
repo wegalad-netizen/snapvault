@@ -41,6 +41,7 @@ class Downloader(private val context: Context) {
     suspend fun download(
         info: VideoInfo,
         format: FormatOption,
+        includeSound: Boolean = true,
         onProgress: (Float?, String) -> Unit
     ): HistoryItem = withContext(Dispatchers.IO) {
         val notifId = (System.currentTimeMillis() and 0xFFFF).toInt() + 1000
@@ -55,8 +56,12 @@ class Downloader(private val context: Context) {
             if (extension == "m4a") "audio/mp4" else "audio/*"
         } else if (extension == "webm") "video/webm" else "video/mp4"
 
+        if (!includeSound && format.kind == "Audio") {
+            throw IOException("Audio-only formats need the sound option turned on")
+        }
+
         try {
-            val uri: Uri = if (format.isCombined) {
+            val uri: Uri = if (format.isCombined && includeSound) {
                 onProgress(null, "Downloading HD video track…")
                 val workDir = File(context.cacheDir, "dl").apply { mkdirs() }
                 val videoFile = partialFileFor(format.videoUrl!!)
@@ -85,6 +90,20 @@ class Downloader(private val context: Context) {
                     }
                     outFile.delete()
                 }
+            } else if (format.isCombined) {
+                // Silent download of a split stream: video track only, no merge.
+                val dest = partialFileFor(format.videoUrl!!)
+                var silentDone = false
+                try {
+                    downloadRaw(format.videoUrl!!, format.videoHeaders, dest) { p, _ ->
+                        onProgress(p, "Downloading video (no sound)…")
+                    }
+                    val copied = copyToMediaStore(dest, fileName, mime, isAudio = false)
+                    silentDone = true
+                    copied
+                } finally {
+                    if (silentDone) dest.delete()
+                }
             } else {
                 val url = format.url ?: throw IOException("Missing download URL")
                 val candidates = (listOf(url) + format.fallbackUrls).distinct()
@@ -92,11 +111,22 @@ class Downloader(private val context: Context) {
                 var downloadedUri: Uri? = null
                 for ((index, candidate) in candidates.withIndex()) {
                     val dest = partialFileFor(candidate)
+                    var strippedFile: File? = null
                     try {
                         downloadRaw(candidate, format.headers, dest) { p, _ ->
                             onProgress(p, if (index == 0) "Downloading…" else "Downloading (mirror ${index + 1})…")
                         }
-                        downloadedUri = copyToMediaStore(dest, fileName, mime, format.kind == "Audio")
+                        val sourceFile = if (includeSound) {
+                            dest
+                        } else {
+                            val stripped = File(context.cacheDir, "dl").apply { mkdirs() }
+                                .let { File(it, "silent_${UUID.randomUUID()}.mp4") }
+                            strippedFile = stripped
+                            onProgress(null, "Removing sound track…")
+                            stripAudio(dest, stripped)
+                            stripped
+                        }
+                        downloadedUri = copyToMediaStore(sourceFile, fileName, mime, format.kind == "Audio")
                         break
                     } catch (e: CancellationException) {
                         throw e
@@ -108,6 +138,7 @@ class Downloader(private val context: Context) {
                     } finally {
                         // Keep the partial file on pause/failure for restart-safe resume.
                         if (downloadedUri != null) dest.delete()
+                        strippedFile?.delete()
                     }
                 }
                 downloadedUri ?: throw IOException(
@@ -119,7 +150,7 @@ class Downloader(private val context: Context) {
                 platform = info.platform,
                 title = info.title,
                 sourceUrl = info.sourceUrl,
-                formatLabel = "${format.label} • ${format.kind}",
+                formatLabel = "${format.label} • ${format.kind}" + if (!includeSound) " (no sound)" else "",
                 fileName = fileName,
                 fileUri = uri.toString(),
                 thumbnailUrl = info.thumbnailUrl
@@ -268,6 +299,25 @@ class Downloader(private val context: Context) {
         }
     }
 
+    /** Rewrites a muxed file keeping only its video track (for silent downloads). */
+    private fun stripAudio(input: File, output: File) {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            extractor.setDataSource(input.absolutePath)
+            val videoTrack = findTrack(extractor, expectVideo = true)
+            if (videoTrack < 0) throw IOException("No video track in downloaded file")
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outTrack = muxer.addTrack(extractor.getTrackFormat(videoTrack))
+            muxer.start()
+            muxInterleaved(muxer, extractor, videoTrack, outTrack, null, -1, -1)
+            muxer.stop()
+        } finally {
+            runCatching { extractor.release() }
+            runCatching { muxer?.release() }
+        }
+    }
+
     private fun remux(videoFile: File, audioFile: File, outFile: File) {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
@@ -288,11 +338,30 @@ class Downloader(private val context: Context) {
             }
             muxer.start()
 
-            copyTrack(videoExtractor, videoTrack, muxer, outVideoTrack)
-            if (audioTrack >= 0 && outAudioTrack >= 0) {
-                copyTrack(audioExtractor, audioTrack, muxer, outAudioTrack)
-            }
+            muxInterleaved(
+                muxer,
+                videoExtractor, videoTrack, outVideoTrack,
+                if (audioTrack >= 0) audioExtractor else null,
+                if (audioTrack >= 0) audioTrack else -1,
+                outAudioTrack
+            )
             muxer.stop()
+
+            // Never silently produce a silent file: verify the audio track survived muxing.
+            if (audioTrack >= 0) {
+                val check = MediaExtractor()
+                try {
+                    check.setDataSource(outFile.absolutePath)
+                    var hasAudio = false
+                    for (i in 0 until check.trackCount) {
+                        val m = check.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                        if (m.startsWith("audio/")) { hasAudio = true; break }
+                    }
+                    if (!hasAudio) throw IOException("Merged file has no audio track — try a lower quality")
+                } finally {
+                    check.release()
+                }
+            }
         } finally {
             runCatching { videoExtractor.release() }
             runCatching { audioExtractor.release() }
@@ -310,29 +379,56 @@ class Downloader(private val context: Context) {
         return -1
     }
 
-    private fun copyTrack(
-        extractor: MediaExtractor,
-        track: Int,
+    /**
+     * Writes video+audio samples interleaved by presentation timestamp.
+     * Writing all of one track then the other makes some muxers reject the
+     * second track's (restarting) timestamps, silently dropping the audio.
+     */
+    private fun muxInterleaved(
         muxer: MediaMuxer,
-        outTrack: Int
+        videoExtractor: MediaExtractor,
+        videoTrack: Int,
+        outVideoTrack: Int,
+        audioExtractor: MediaExtractor?,
+        audioTrack: Int,
+        outAudioTrack: Int
     ) {
-        extractor.selectTrack(track)
-        val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+        videoExtractor.selectTrack(videoTrack)
+        val hasAudio = audioExtractor != null && audioTrack >= 0 && outAudioTrack >= 0
+        if (hasAudio) audioExtractor.selectTrack(audioTrack)
+
+        val videoBuffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+        val audioBuffer = java.nio.ByteBuffer.allocate(1024 * 1024)
         val info = android.media.MediaCodec.BufferInfo()
-        while (true) {
-            val size = extractor.readSampleData(buffer, 0)
-            if (size < 0) break
-            info.offset = 0
-            info.size = size
-            info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0)
-            info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
-                android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
-            } else 0
-            runCatching { muxer.writeSampleData(outTrack, buffer, info) }
-            extractor.advance()
+
+        var videoSize = videoExtractor.readSampleData(videoBuffer, 0)
+        var audioSize = if (hasAudio) audioExtractor!!.readSampleData(audioBuffer, 0) else -1
+
+        while (videoSize >= 0 || audioSize >= 0) {
+            val useVideo = when {
+                !hasAudio || audioSize < 0 -> true
+                videoSize < 0 -> false
+                else -> videoExtractor.sampleTime <= audioExtractor!!.sampleTime
+            }
+            if (useVideo) {
+                info.set(0, videoSize, videoExtractor.sampleTime.coerceAtLeast(0), syncFlags(videoExtractor))
+                muxer.writeSampleData(outVideoTrack, videoBuffer, info)
+                videoExtractor.advance()
+                videoSize = videoExtractor.readSampleData(videoBuffer, 0)
+            } else {
+                val aEx = audioExtractor!!
+                info.set(0, audioSize, aEx.sampleTime.coerceAtLeast(0), syncFlags(aEx))
+                muxer.writeSampleData(outAudioTrack, audioBuffer, info)
+                aEx.advance()
+                audioSize = aEx.readSampleData(audioBuffer, 0)
+            }
         }
-        extractor.unselectTrack(track)
     }
+
+    private fun syncFlags(extractor: MediaExtractor): Int =
+        if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+            android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
+        } else 0
 
     private fun notifyComplete(notificationId: Int, title: String, uri: Uri) {
         val intent = Intent(Intent.ACTION_VIEW).apply {

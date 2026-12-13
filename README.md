@@ -12,14 +12,14 @@ Jetpack Compose. Downloads are extracted on-device (no third-party server):
 
 ## Download APK
 
-**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v1.4.0.apk
+**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v1.5.0.apk
 
 The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in the file list above, and every build is published on the [Releases page](../../releases).
 
 ## Features
 
 - Paste link (or use **Share** from the YouTube/TikTok/Facebook app)
-- Quality / format picker — video, HD video+audio, and audio-only options
+- Quality / format picker — video, HD video+audio, and audio-only options, with an **Include sound** toggle for silent video-only downloads (TikTok HEVC split streams are auto-merged with their sound track)
 - Download history stored locally on the phone (no account needed)
 - Background downloads with queue, pause/resume (survives restarts), retry, speed/ETA, and optional Wi-Fi-only mode
 - Batch downloads: paste many links at once or import a YouTube playlist; clipboard link auto-detect

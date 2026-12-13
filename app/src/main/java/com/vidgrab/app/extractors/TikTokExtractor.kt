@@ -155,48 +155,105 @@ object TikTokExtractor {
             if (!key.isNullOrBlank() && seenUrls.add(key)) formats.add(f)
         }
 
+        // The video's own sound track (used to mux HEVC video-only streams).
+        val musicObject = item.optJSONObject("music")
+        val musicUrl = flexibleString(musicObject?.opt("playUrl"))
+
+        // Some TikTok bitrate streams are HEVC video-only (silent on their own);
+        // detect them so they can be merged with the sound track instead.
+        fun isHevcVideoOnly(url: String, vararg objs: JSONObject?): Boolean {
+            val haystacks = mutableListOf(url.lowercase())
+            for (o in objs) {
+                if (o == null) continue
+                for (k in listOf("CodecType", "codecType", "GearName", "gear_name", "Codec", "codec")) {
+                    val v = o.optString(k)
+                    if (v.isNotBlank()) haystacks.add(v.lowercase())
+                }
+            }
+            return haystacks.any { it.contains("hevc") || it.contains("h265") || it.contains("bytevc") }
+        }
+
         val bitrateInfo = video?.optJSONArray("bitrateInfo")
         if (bitrateInfo != null) {
-            val entries = mutableListOf<Triple<Int, List<String>, Pair<Int, Int>>>()
+            data class BitrateEntry(val bitrate: Int, val urls: List<String>, val height: Int, val hevc: Boolean)
+            val entries = mutableListOf<BitrateEntry>()
             for (i in 0 until bitrateInfo.length()) {
                 val b = bitrateInfo.optJSONObject(i) ?: continue
                 val playAddr = b.optJSONObject("PlayAddr") ?: continue
                 val urls = sortedUrlList(playAddr)
                     .ifEmpty { listOfNotNull(playAddr.optString("src").takeIf { it.isNotBlank() }) }
                 if (urls.isEmpty()) continue
-                val w = playAddr.optInt("Width")
-                val h = playAddr.optInt("Height")
-                entries.add(Triple(b.optInt("Bitrate"), urls, w to h))
-            }
-            entries.sortedByDescending { it.first }.forEach { (bitrate, urls, wh) ->
-                val label = if (wh.second > 0) "${wh.second}p" else "HD"
-                val size = if (bitrate > 0 && duration != null) bitrate * duration / 8 else null
-                addFormat(
-                    FormatOption(
-                        id = "tt-br-${formats.size}",
-                        label = label,
-                        kind = "Video",
-                        container = "mp4",
-                        url = urls.first(),
-                        sizeBytes = size,
-                        headers = dlHeaders,
-                        fallbackUrls = urls.drop(1)
+                entries.add(
+                    BitrateEntry(
+                        bitrate = b.optInt("Bitrate"),
+                        urls = urls,
+                        height = playAddr.optInt("Height"),
+                        hevc = isHevcVideoOnly(urls.first(), b, playAddr)
                     )
                 )
+            }
+            entries.sortedByDescending { it.bitrate }.forEach { entry ->
+                val baseLabel = if (entry.height > 0) "${entry.height}p" else "HD"
+                val size = if (entry.bitrate > 0 && duration != null) entry.bitrate * duration / 8 else null
+                if (entry.hevc && musicUrl != null) {
+                    addFormat(
+                        FormatOption(
+                            id = "tt-br-${formats.size}",
+                            label = baseLabel,
+                            kind = "Video + Audio",
+                            container = "mp4",
+                            videoUrl = entry.urls.first(),
+                            audioUrl = musicUrl,
+                            sizeBytes = size,
+                            headers = dlHeaders,
+                            videoHeaders = dlHeaders,
+                            audioHeaders = dlHeaders
+                        )
+                    )
+                } else {
+                    addFormat(
+                        FormatOption(
+                            id = "tt-br-${formats.size}",
+                            label = if (entry.hevc) "$baseLabel (no sound)" else baseLabel,
+                            kind = "Video",
+                            container = "mp4",
+                            url = entry.urls.first(),
+                            sizeBytes = size,
+                            headers = dlHeaders,
+                            fallbackUrls = entry.urls.drop(1)
+                        )
+                    )
+                }
             }
         }
 
         flexibleString(video?.opt("playAddr"))?.let { url ->
-            addFormat(
-                FormatOption(
-                    id = "tt-play",
-                    label = "Best quality",
-                    kind = "Video",
-                    container = "mp4",
-                    url = url,
-                    headers = dlHeaders
+            if (isHevcVideoOnly(url) && musicUrl != null) {
+                addFormat(
+                    FormatOption(
+                        id = "tt-play",
+                        label = "Best quality",
+                        kind = "Video + Audio",
+                        container = "mp4",
+                        videoUrl = url,
+                        audioUrl = musicUrl,
+                        headers = dlHeaders,
+                        videoHeaders = dlHeaders,
+                        audioHeaders = dlHeaders
+                    )
                 )
-            )
+            } else {
+                addFormat(
+                    FormatOption(
+                        id = "tt-play",
+                        label = "Best quality",
+                        kind = "Video",
+                        container = "mp4",
+                        url = url,
+                        headers = dlHeaders
+                    )
+                )
+            }
         }
 
         flexibleString(video?.opt("downloadAddr"))?.let { url ->

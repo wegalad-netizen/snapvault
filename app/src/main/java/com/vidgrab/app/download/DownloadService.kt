@@ -32,7 +32,8 @@ import org.json.JSONObject
 
 data class QueuedDownload(
     val info: VideoInfo,
-    val format: FormatOption
+    val format: FormatOption,
+    val includeSound: Boolean = true
 )
 
 /** Persists the queue (and a paused item) so downloads survive app restarts. */
@@ -95,6 +96,7 @@ object QueueStore {
         f.sizeBytes?.let { fmt.put("sizeBytes", it) }
 
         return JSONObject().put("info", infoObj).put("format", fmt)
+            .put("includeSound", q.includeSound)
     }
 
     private fun deserialize(obj: JSONObject): QueuedDownload? {
@@ -144,7 +146,7 @@ object QueueStore {
                 audioHeaders = mapOf("audioHeaders"),
                 fallbackUrls = fallbacks
             )
-            QueuedDownload(info, format)
+            QueuedDownload(info, format, obj.optBoolean("includeSound", true))
         } catch (e: Exception) {
             null
         }
@@ -178,8 +180,8 @@ object DownloadHub {
     var onFinished: (() -> Unit)? = null
 
     @Synchronized
-    fun enqueue(context: Context, info: VideoInfo, format: FormatOption) {
-        queue.addLast(QueuedDownload(info, format))
+    fun enqueue(context: Context, info: VideoInfo, format: FormatOption, includeSound: Boolean = true) {
+        queue.addLast(QueuedDownload(info, format, includeSound))
         persist(context)
         state.queuedCount = queue.size
         startService(context)
@@ -296,7 +298,7 @@ class DownloadService : Service() {
                     var lastBytes = -1L
                     var lastNanos = 0L
                     var speedBps = 0.0
-                    val item = Downloader(applicationContext).download(request.info, request.format) { p, msg ->
+                    val item = Downloader(applicationContext).download(request.info, request.format, request.includeSound) { p, msg ->
                         var displayMsg = msg
                         if (p != null && p > 0f && p < 1f) {
                             val now = System.nanoTime()

@@ -73,6 +73,7 @@ fun DownloadScreen(
     var error by remember { mutableStateOf<String?>(null) }
     var batchMode by remember { mutableStateOf(false) }
     var batchStatus by remember { mutableStateOf<String?>(null) }
+    var includeSound by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
 
     fun fetchVideo() {
         val u = urlText.trim()
@@ -154,7 +155,7 @@ fun DownloadScreen(
                         val inf = withContext(Dispatchers.IO) { UrlUtils.extract(u, context) }
                         val fmt = inf.formats.firstOrNull()
                         if (fmt != null) {
-                            DownloadHub.enqueue(context, inf, fmt)
+                            DownloadHub.enqueue(context, inf, fmt, includeSound)
                             queued++
                         } else {
                             failed++
@@ -336,13 +337,37 @@ fun DownloadScreen(
             }
 
             Text("Choose quality", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Switch(
+                    checked = includeSound,
+                    onCheckedChange = { on ->
+                        includeSound = on
+                        if (!on && selectedFormatId != null) {
+                            val selected = current.formats.firstOrNull { it.id == selectedFormatId }
+                            if (selected?.kind == "Audio") {
+                                selectedFormatId = current.formats.firstOrNull { it.kind != "Audio" }?.id
+                            }
+                        }
+                    }
+                )
+                Spacer(Modifier.size(8.dp))
+                Column {
+                    Text("Include sound", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (includeSound) "Videos keep their audio track" else "Download silent video only",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
             current.formats.forEach { format ->
                 val selected = selectedFormatId == format.id
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .clickable { selectedFormatId = format.id },
+                        .clickable(enabled = includeSound || format.kind != "Audio") { selectedFormatId = format.id },
                     colors = if (selected) {
                         CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                     } else {
@@ -353,7 +378,11 @@ fun DownloadScreen(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        RadioButton(selected = selected, onClick = { selectedFormatId = format.id })
+                        RadioButton(
+                            selected = selected,
+                            onClick = { selectedFormatId = format.id },
+                            enabled = includeSound || format.kind != "Audio"
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(format.label, fontWeight = FontWeight.SemiBold)
                             Text(
@@ -378,7 +407,7 @@ fun DownloadScreen(
             Button(
                 onClick = {
                     val fmt = selectedFormat ?: return@Button
-                    DownloadHub.enqueue(context, current, fmt)
+                    DownloadHub.enqueue(context, current, fmt, includeSound)
                     context.showToast("Downloading in background — you can close the app")
                 },
                 enabled = selectedFormat != null,

@@ -775,8 +775,20 @@ final class TikTokExtractor {
             if !key.isEmpty && seen.insert(key).inserted { formats.append(f) }
         }
 
+        let musicURLStr = flexibleURL(jdict(item["music"])?["playUrl"])
+        func isHevcVideoOnly(_ url: String, _ dicts: [JDict?]) -> Bool {
+            var haystacks = [url.lowercased()]
+            for d in dicts {
+                for k in ["CodecType", "codecType", "GearName", "gear_name", "Codec", "codec"] {
+                    let v = jstr(d, k).lowercased()
+                    if !v.isEmpty { haystacks.append(v) }
+                }
+            }
+            return haystacks.contains { $0.contains("hevc") || $0.contains("h265") || $0.contains("bytevc") }
+        }
+
         if let bitrateInfo = jarr(video?["bitrateInfo"]) {
-            var entries: [(br: Int, urls: [String], h: Int)] = []
+            var entries: [(br: Int, urls: [String], h: Int, hevc: Bool)] = []
             for itemAny in bitrateInfo {
                 guard let b = jdict(itemAny), let playAddr = jdict(b["PlayAddr"]) else { continue }
                 var urls = sortedURLList(playAddr)
@@ -785,20 +797,34 @@ final class TikTokExtractor {
                     if !src.isEmpty { urls = [src] }
                 }
                 if urls.isEmpty { continue }
-                entries.append((jint(b, "Bitrate"), urls, jint(playAddr, "Height")))
+                entries.append((jint(b, "Bitrate"), urls, jint(playAddr, "Height"), isHevcVideoOnly(urls.first ?? "", [b, playAddr])))
             }
             entries.sort(by: { $0.br > $1.br })
             for e in entries {
-                let label = e.h > 0 ? "\(e.h)p" : "HD"
+                let baseLabel = e.h > 0 ? "\(e.h)p" : "HD"
                 let size: Int64? = (e.br > 0 && dur > 0) ? Int64(e.br) * Int64(dur) / 8 : nil
-                addFormat(FormatOption(id: "tt-br-\(formats.count)", label: label, kind: "Video",
-                                       container: "mp4", url: e.urls.first, sizeBytes: size,
-                                       headers: dlHeaders, fallbackURLs: Array(e.urls.dropFirst())))
+                if e.hevc, let musicURLStr = musicURLStr, let firstURL = e.urls.first {
+                    addFormat(FormatOption(id: "tt-br-\(formats.count)", label: baseLabel, kind: "Video + Audio",
+                                           container: "mp4", videoURL: firstURL, audioURL: musicURLStr,
+                                           sizeBytes: size, headers: dlHeaders,
+                                           videoHeaders: dlHeaders, audioHeaders: dlHeaders))
+                } else {
+                    let label = e.hevc ? "\(baseLabel) (no sound)" : baseLabel
+                    addFormat(FormatOption(id: "tt-br-\(formats.count)", label: label, kind: "Video",
+                                           container: "mp4", url: e.urls.first, sizeBytes: size,
+                                           headers: dlHeaders, fallbackURLs: Array(e.urls.dropFirst())))
+                }
             }
         }
         if let u = flexibleURL(video?["playAddr"]) {
-            addFormat(FormatOption(id: "tt-play", label: "Best quality", kind: "Video", container: "mp4",
-                                   url: u, headers: dlHeaders))
+            if isHevcVideoOnly(u, []), let musicURLStr = musicURLStr {
+                addFormat(FormatOption(id: "tt-play", label: "Best quality", kind: "Video + Audio", container: "mp4",
+                                       videoURL: u, audioURL: musicURLStr, headers: dlHeaders,
+                                       videoHeaders: dlHeaders, audioHeaders: dlHeaders))
+            } else {
+                addFormat(FormatOption(id: "tt-play", label: "Best quality", kind: "Video", container: "mp4",
+                                       url: u, headers: dlHeaders))
+            }
         }
         if let u = flexibleURL(video?["downloadAddr"]) {
             addFormat(FormatOption(id: "tt-dl", label: "With watermark", kind: "Video", container: "mp4",
@@ -874,9 +900,8 @@ enum Downloader {
         }
     }
 
-    static func mux(videoURL: URL, audioURL: URL, outURL: URL) async throws {
+    static func mux(videoURL: URL, audioURL: URL?, outURL: URL) async throws {
         let videoAsset = AVURLAsset(url: videoURL)
-        let audioAsset = AVURLAsset(url: audioURL)
         let composition = AVMutableComposition()
         guard let vTrack = videoAsset.tracks(withMediaType: .video).first else {
             throw exMsg("No video track in downloaded file")
@@ -885,7 +910,7 @@ enum Downloader {
         if let newTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
             try newTrack.insertTimeRange(CMTimeRangeMake(start: .zero, duration: vDuration), of: vTrack, at: .zero)
         }
-        if let aTrack = audioAsset.tracks(withMediaType: .audio).first {
+        if let audioURL = audioURL, let aTrack = AVURLAsset(url: audioURL).tracks(withMediaType: .audio).first {
             let aDuration = CMTimeMinimum(aTrack.timeRange.duration, vDuration)
             if let newAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
                 try? newAudio.insertTimeRange(CMTimeRangeMake(start: .zero, duration: aDuration), of: aTrack, at: .zero)
@@ -908,8 +933,11 @@ enum Downloader {
     }
 
     /// Returns (fileName, finalURL). Progress is textual (URLSession download has its own limits here).
-    static func download(info: VideoInfo, format: FormatOption,
+    static func download(info: VideoInfo, format: FormatOption, includeSound: Bool = true,
                          progress: @escaping (String) -> Void) async throws -> (String, URL) {
+        if !includeSound && format.kind == "Audio" {
+            throw exMsg("Audio-only formats need the sound option turned on")
+        }
         let baseName = sanitizeFileName(info.title)
         let ext = format.kind == "Audio" ? (format.container == "m4a" ? "m4a" : format.container) : "mp4"
         let fileName = "\(baseName).\(ext)"
@@ -918,7 +946,18 @@ enum Downloader {
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }
 
-        if format.isCombined, let vURL = format.videoURL, let aURL = format.audioURL {
+        if format.isCombined, !includeSound, let vURL = format.videoURL {
+            progress("Downloading video (no sound)…")
+            let vFile = tmpDir.appendingPathComponent("video.mp4")
+            try await downloadToFile(urlString: vURL, headers: format.videoHeaders, dest: vFile)
+            progress("Saving to SnapVault folder…")
+            let dest = uniqueURL(in: libDir, fileName: fileName.hasSuffix(".mp4") ? fileName : "\(baseName).mp4")
+            if FileManager.default.fileExists(atPath: dest.path) { try? FileManager.default.removeItem(at: dest) }
+            try FileManager.default.copyItem(at: vFile, to: dest)
+            return (dest.lastPathComponent, dest)
+        }
+
+        if includeSound, format.isCombined, let vURL = format.videoURL, let aURL = format.audioURL {
             progress("Downloading HD video track…")
             let vFile = tmpDir.appendingPathComponent("video.mp4")
             let aFile = tmpDir.appendingPathComponent("audio.m4a")
@@ -943,8 +982,17 @@ enum Downloader {
                 progress(index == 0 ? "Downloading…" : "Downloading (mirror \(index + 1))…")
                 let tmpFile = tmpDir.appendingPathComponent("single-\(index).part")
                 try await downloadToFile(urlString: candidate, headers: format.headers, dest: tmpFile)
+                let sourceFile: URL
+                if includeSound {
+                    sourceFile = tmpFile
+                } else {
+                    progress("Removing sound track…")
+                    let stripped = tmpDir.appendingPathComponent("silent-\(index).mp4")
+                    try await mux(videoURL: tmpFile, audioURL: nil, outURL: stripped)
+                    sourceFile = stripped
+                }
                 let dest = uniqueURL(in: libDir, fileName: fileName)
-                try FileManager.default.copyItem(at: tmpFile, to: dest)
+                try FileManager.default.copyItem(at: sourceFile, to: dest)
                 return (dest.lastPathComponent, dest)
             } catch {
                 lastError = error
@@ -1138,6 +1186,7 @@ struct DownloadView: View {
     @State private var selectedID: String? = nil
     @State private var fetching = false
     @State private var downloading = false
+    @State private var includeSound = true
     @State private var statusText = ""
     @State private var errorText: String? = nil
 
@@ -1169,7 +1218,7 @@ struct DownloadView: View {
         statusText = "Starting download…"
         Task { @MainActor in
             do {
-                let (fileName, destURL) = try await Downloader.download(info: info, format: format) { msg in
+                let (fileName, destURL) = try await Downloader.download(info: info, format: format, includeSound: includeSound) { msg in
                     Task { @MainActor in statusText = msg }
                 }
                 store.add(HistoryEntry(
@@ -1275,9 +1324,23 @@ struct DownloadView: View {
                         .cornerRadius(12)
 
                         Text("Choose quality").font(.headline)
+                        Toggle(isOn: $includeSound) {
+                            VStack(alignment: .leading) {
+                                Text("Include sound")
+                                Text(includeSound ? "Videos keep their audio track" : "Download silent video only")
+                                    .font(.caption).foregroundColor(.secondary)
+                            }
+                        }
+                        .onChange(of: includeSound) { newValue in
+                            if !newValue, let sel = info.formats.first(where: { $0.id == selectedID }), sel.kind == "Audio" {
+                                selectedID = info.formats.first(where: { $0.kind != "Audio" })?.id
+                            }
+                        }
                         ForEach(info.formats) { format in
                             let selected = selectedID == format.id
-                            Button(action: { selectedID = format.id }) {
+                            Button(action: {
+                                if includeSound || format.kind != "Audio" { selectedID = format.id }
+                            }) {
                                 HStack(spacing: 10) {
                                     Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                                         .foregroundColor(.accentColor)
