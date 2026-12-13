@@ -19,7 +19,7 @@ import kotlin.coroutines.coroutineContext
 object Updater {
 
     const val GITHUB_OWNER = "wegalad-netizen"
-    const val GITHUB_REPO = "vidgrab"
+    const val GITHUB_REPO = "snapvault"
 
     data class Release(
         val tagName: String,
