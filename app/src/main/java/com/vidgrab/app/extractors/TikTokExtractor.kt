@@ -97,7 +97,7 @@ object TikTokExtractor {
     }
 
     suspend fun extract(rawUrl: String, importedCookies: String? = null): VideoInfo {
-        cookies.putAll(CookieStore.parsePairs(importedCookies))
+        cookieStore.putAll(CookieStore.parsePairs(importedCookies))
         // Resolve short links (vm.tiktok.com / vt.tiktok.com) to the canonical URL.
         var targetUrl = rawUrl
         if (rawUrl.contains("vm.tiktok.com") || rawUrl.contains("vt.tiktok.com")) {
