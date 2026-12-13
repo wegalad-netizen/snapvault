@@ -142,11 +142,13 @@ object TikTokExtractor {
         val thumbnail = flexibleString(video?.opt("cover"))
             ?: flexibleString(video?.opt("originCover"))
 
-        val dlHeaders = mapOf(
+        val dlHeaders = mutableMapOf(
             "User-Agent" to Net.DESKTOP_UA,
             "Referer" to canonical,
             "Accept" to "*/*"
         )
+        // TikTok's prime CDN rejects media requests without the page session cookies.
+        cookieHeader()?.let { dlHeaders["Cookie"] = it }
         val formats = mutableListOf<FormatOption>()
         val seenUrls = mutableSetOf<String>()
 

@@ -17,6 +17,8 @@ import androidx.core.content.ContextCompat
 import com.vidgrab.app.VidGrabApp
 import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.data.DownloadPrefs
+import com.vidgrab.app.data.HistoryItem
+import com.vidgrab.app.extractors.UrlUtils
 import com.vidgrab.app.data.FormatOption
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
@@ -204,6 +206,11 @@ object DownloadHub {
         currentRequest = null
     }
 
+    @Synchronized
+    fun setCurrent(request: QueuedDownload?) {
+        currentRequest = request
+    }
+
     fun pauseCurrent(context: Context) {
         val current = currentRequest ?: return
         synchronized(this) {
@@ -322,69 +329,57 @@ class DownloadService : Service() {
                 state.begin(request.info.title)
                 updateNotification(null, "Downloading…", request.info.title)
 
-                val deferred = serviceScope.async {
-                    waitForWifi()
-                    // Speed/ETA tracking across progress callbacks.
-                    var lastBytes = -1L
-                    var lastNanos = 0L
-                    var speedBps = 0.0
-                    val item = Downloader(applicationContext).download(request.info, request.format, request.includeSound) { p, msg ->
-                        var displayMsg = msg
-                        if (p != null && p > 0f && p < 1f) {
-                            val now = System.nanoTime()
-                            // Byte-progress is not passed here; derive speed from fraction changes over time
-                            // using total size when known.
-                            val totalBytes = request.format.sizeBytes ?: 0L
-                            if (totalBytes > 0) {
-                                val bytes = (p * totalBytes).toLong()
-                                if (lastBytes >= 0 && now > lastNanos) {
-                                    val dtSec = (now - lastNanos) / 1_000_000_000.0
-                                    if (dtSec > 0.05) {
-                                        val inst = (bytes - lastBytes) / dtSec
-                                        if (inst > 0) speedBps = if (speedBps == 0.0) inst else speedBps * 0.7 + inst * 0.3
-                                    }
-                                }
-                                lastBytes = bytes
-                                lastNanos = now
-                                if (speedBps > 0) {
-                                    val remaining = ((1f - p) / p.coerceAtLeast(0.001f) * bytes).toLong()
-                                    val etaSec = (remaining / speedBps).toLong()
-                                    displayMsg = "$msg • ${formatSpeed(speedBps)} • ${formatEta(etaSec)} left"
-                                }
-                            }
-                            state.progress = p
+                var attemptRequest = request
+                var refreshed = false
+                while (true) {
+                    state.begin(attemptRequest.info.title)
+                    DownloadHub.setCurrent(attemptRequest)
+                    updateNotification(null, "Downloading…", attemptRequest.info.title)
+                    val deferred = serviceScope.async { performDownload(attemptRequest, state) }
+                    state.job = deferred
+                    try {
+                        val item = deferred.await()
+                        state.completedFileName = item.fileName
+                        state.completedUri = item.fileUri
+                        state.message = "Done"
+                        DownloadHub.onFinished?.invoke()
+                        break
+                    } catch (e: CancellationException) {
+                        if (DownloadHub.pausedRequest == attemptRequest) {
+                            state.paused = true
+                            state.message = "Paused — tap Resume to continue"
                         } else {
-                            state.progress = p
+                            state.error = "Download cancelled"
                         }
-                        state.message = displayMsg
-                        updateNotification(p, displayMsg, request.info.title)
+                        break
+                    } catch (e: Exception) {
+                        val msg = e.message ?: ""
+                        if (!refreshed && msg.contains("403")) {
+                            refreshed = true
+                            state.message = "Link blocked or expired — refreshing download links…"
+                            updateNotification(null, "Refreshing download links…", attemptRequest.info.title)
+                            val freshInfo = try {
+                                UrlUtils.extract(attemptRequest.info.sourceUrl, applicationContext)
+                            } catch (_: Exception) {
+                                null
+                            }
+                            val freshFormat = freshInfo?.formats?.firstOrNull { it.id == attemptRequest.format.id }
+                                ?: freshInfo?.formats?.firstOrNull { it.label == attemptRequest.format.label }
+                                ?: freshInfo?.formats?.firstOrNull { it.kind != "Audio" }
+                            if (freshInfo != null && freshFormat != null) {
+                                attemptRequest = QueuedDownload(freshInfo, freshFormat, attemptRequest.includeSound)
+                                continue
+                            }
+                        }
+                        state.error = e.message ?: "Download failed"
+                        DownloadErrorLog.write(applicationContext, attemptRequest, e)
+                        break
+                    } finally {
+                        DownloadHub.clearCurrent()
+                        state.active = false
+                        state.progress = null
+                        state.job = null
                     }
-                    DatabaseHelper(applicationContext).addHistory(item)
-                    item
-                }
-                state.job = deferred
-
-                try {
-                    val item = deferred.await()
-                    state.completedFileName = item.fileName
-                    state.completedUri = item.fileUri
-                    state.message = "Done"
-                    DownloadHub.onFinished?.invoke()
-                } catch (e: CancellationException) {
-                    if (DownloadHub.pausedRequest == request) {
-                        state.paused = true
-                        state.message = "Paused — tap Resume to continue"
-                    } else {
-                        state.error = "Download cancelled"
-                    }
-                } catch (e: Exception) {
-                    state.error = e.message ?: "Download failed"
-                    DownloadErrorLog.write(applicationContext, request, e)
-                } finally {
-                    DownloadHub.clearCurrent()
-                    state.active = false
-                    state.progress = null
-                    state.job = null
                 }
             }
         } finally {
@@ -392,6 +387,44 @@ class DownloadService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
+    }
+
+    private suspend fun performDownload(request: QueuedDownload, state: DownloadUiState): HistoryItem {
+        waitForWifi()
+        var lastBytes = -1L
+        var lastNanos = 0L
+        var speedBps = 0.0
+        val item = Downloader(applicationContext).download(request.info, request.format, request.includeSound) { p, msg ->
+            var displayMsg = msg
+            if (p != null && p > 0f && p < 1f) {
+                val now = System.nanoTime()
+                val totalBytes = request.format.sizeBytes ?: 0L
+                if (totalBytes > 0) {
+                    val bytes = (p * totalBytes).toLong()
+                    if (lastBytes >= 0 && now > lastNanos) {
+                        val dtSec = (now - lastNanos) / 1_000_000_000.0
+                        if (dtSec > 0.05) {
+                            val inst = (bytes - lastBytes) / dtSec
+                            if (inst > 0) speedBps = if (speedBps == 0.0) inst else speedBps * 0.7 + inst * 0.3
+                        }
+                    }
+                    lastBytes = bytes
+                    lastNanos = now
+                    if (speedBps > 0) {
+                        val remaining = ((1f - p) / p.coerceAtLeast(0.001f) * bytes).toLong()
+                        val etaSec = (remaining / speedBps).toLong()
+                        displayMsg = "$msg • ${formatSpeed(speedBps)} • ${formatEta(etaSec)} left"
+                    }
+                }
+                state.progress = p
+            } else {
+                state.progress = p
+            }
+            state.message = displayMsg
+            updateNotification(p, displayMsg, request.info.title)
+        }
+        DatabaseHelper(applicationContext).addHistory(item)
+        return item
     }
 
     private suspend fun waitForWifi() {

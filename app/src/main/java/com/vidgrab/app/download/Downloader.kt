@@ -291,6 +291,11 @@ class Downloader(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // Deterministic HTTP rejections won't succeed on retry with the same URL.
+                val msg = e.message ?: ""
+                if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410")) {
+                    throw e
+                }
                 attempt++
                 if (attempt >= 3) throw e
                 onProgress(null, dest.length())
