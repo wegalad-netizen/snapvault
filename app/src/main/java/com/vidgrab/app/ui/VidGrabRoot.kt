@@ -31,9 +31,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -267,19 +270,19 @@ fun VidGrabRoot(incomingUrl: String?) {
                 NavigationBarItem(
                     selected = tab == 0,
                     onClick = { tab = 0 },
-                    icon = { Icon(painterResource(android.R.drawable.stat_sys_download), contentDescription = "Download") },
+                    icon = { Icon(Icons.Filled.Download, contentDescription = "Download") },
                     label = { Text("Download") }
                 )
                 NavigationBarItem(
                     selected = tab == 1,
                     onClick = { tab = 1 },
-                    icon = { Icon(painterResource(android.R.drawable.ic_menu_recent_history), contentDescription = "History") },
+                    icon = { Icon(Icons.Filled.History, contentDescription = "History") },
                     label = { Text("History") }
                 )
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
-                    icon = { Icon(painterResource(android.R.drawable.ic_menu_preferences), contentDescription = "Settings") },
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
                     label = { Text("Settings") }
                 )
             }
