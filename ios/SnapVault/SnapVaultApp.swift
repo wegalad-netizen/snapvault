@@ -182,7 +182,7 @@ func parseJSONString(_ s: String) -> Any? {
 func regexGroup(_ pattern: String, _ input: String, at: Int = 1) -> String? {
     guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
     let range = NSRange(input.startIndex..<input.endIndex, in: input)
-    guard let m = re.firstMatch(in: input, range: range), m.numberOfRange > at,
+    guard let m = re.firstMatch(in: input, range: range), m.numberOfRanges > at,
           let r = Range(m.range(at: at), in: input) else { return nil }
     return String(input[r])
 }
@@ -734,7 +734,7 @@ final class TikTokExtractor {
         }
         let afterStart = html[scriptStart.upperBound...]
         guard let gt = afterStart.firstIndex(of: ">"),
-              let endTag = afterStart.range(of: "</script>", range: afterStart.index(after: gt)...) else {
+              let endTag = afterStart.range(of: "</script>", range: afterStart.index(after: gt)..<afterStart.endIndex) else {
             throw exMsg("TikTok did not return video data. The video may be private or removed.")
         }
         let jsonText = String(afterStart[afterStart.index(after: gt)..<endTag.lowerBound])
@@ -891,11 +891,11 @@ enum Downloader {
                 try? newAudio.insertTimeRange(CMTimeRangeMake(start: .zero, duration: aDuration), of: aTrack, at: .zero)
             }
         }
-        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetPresetHighestQuality) else {
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: "AVAssetPresetHighestQuality") else {
             throw exMsg("Could not create video exporter on this device")
         }
         exporter.outputURL = outURL
-        exporter.outputFileType = .mp4
+        exporter.outputFileType = AVFileType.mp4
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             exporter.exportAsynchronously {
                 cont.resume()
