@@ -28,8 +28,8 @@ android {
         applicationId = "com.vidgrab.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 22
-        versionName = "1.8.0"
+        versionCode = 23
+        versionName = "1.8.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

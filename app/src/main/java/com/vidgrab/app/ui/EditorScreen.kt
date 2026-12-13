@@ -19,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -172,6 +174,35 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
         if (granted) startRecording() else context.showToast("Microphone permission denied")
     }
 
+    fun startExport() {
+        if (exportingStatus != null) return
+        val startMs = (trimStartSec * 1000).toLong().coerceAtLeast(0)
+        val endMs = if (trimEndSec < 0f) Long.MAX_VALUE else (trimEndSec * 1000).toLong()
+        exportingStatus = "Preparing…"
+        scope.launch {
+            try {
+                ClipExporter.exportEditedVideo(
+                    context = context,
+                    sourceUri = Uri.parse(fileUri),
+                    baseName = title.substringBeforeLast('.'),
+                    trimStartMs = startMs,
+                    trimEndMs = endMs,
+                    voiceFile = voiceTake?.let { File(it.path) },
+                    voiceOffsetMs = voiceTake?.startOffsetMs ?: 0L,
+                    musicFile = musicFile,
+                    musicOffsetMs = musicOffsetMs,
+                    originalGain = origGain,
+                    voiceGain = voiceGain
+                ) { msg -> exportingStatus = msg }
+                exportingStatus = null
+                context.showToast("Edited video saved to Movies/SnapVault")
+            } catch (e: Exception) {
+                exportingStatus = null
+                context.showToast("Export failed: ${e.message ?: "error"}")
+            }
+        }
+    }
+
     LaunchedEffect(prepared) {
         while (prepared) {
             val mp = holder.player
@@ -306,39 +337,16 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            TextButton(
-                onClick = {
-                    if (exportingStatus != null) return@TextButton
-                    val startMs = (trimStartSec * 1000).toLong().coerceAtLeast(0)
-                    val endMs = if (trimEndSec < 0f) Long.MAX_VALUE else (trimEndSec * 1000).toLong()
-                    exportingStatus = "Preparing…"
-                    scope.launch {
-                        try {
-                            ClipExporter.exportEditedVideo(
-                                context = context,
-                                sourceUri = Uri.parse(fileUri),
-                                baseName = title.substringBeforeLast('.'),
-                                trimStartMs = startMs,
-                                trimEndMs = endMs,
-                                voiceFile = voiceTake?.let { File(it.path) },
-                                voiceOffsetMs = voiceTake?.startOffsetMs ?: 0L,
-                                musicFile = musicFile,
-                                musicOffsetMs = musicOffsetMs,
-                                originalGain = origGain,
-                                voiceGain = voiceGain
-                            ) { msg -> exportingStatus = msg }
-                            exportingStatus = null
-                            context.showToast("Edited video saved to Movies/SnapVault")
-                        } catch (e: Exception) {
-                            exportingStatus = null
-                            context.showToast("Export failed: ${e.message ?: "error"}")
-                        }
-                    }
-                }
-            ) { Text("Export") }
+            TextButton(onClick = { startExport() }) { Text("Export") }
         }
 
-        Box(modifier = Modifier.fillMaxWidth().background(Color.Black)) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth().background(Color.Black),
+            contentAlignment = Alignment.Center
+        ) {
+            val maxPreviewHeight = maxHeight * 0.38f
+            val previewWidth = minOf(maxWidth, maxPreviewHeight * aspect)
+            val previewHeight = previewWidth / aspect
             AndroidView(
                 factory = { ctx ->
                     TextureView(ctx).apply {
@@ -372,7 +380,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().aspectRatio(aspect).background(Color.Black)
+                modifier = Modifier.width(previewWidth).height(previewHeight)
             )
         }
 
@@ -525,38 +533,16 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             OutlinedButton(onClick = { showMusicPicker = true }) { Text("Add music from Library") }
 
             Button(
-                onClick = {
-                    if (exportingStatus != null) return@Button
-                    val startMs = (trimStartSec * 1000).toLong().coerceAtLeast(0)
-                    val endMs = if (trimEndSec < 0f) Long.MAX_VALUE else (trimEndSec * 1000).toLong()
-                    exportingStatus = "Preparing…"
-                    scope.launch {
-                        try {
-                            ClipExporter.exportEditedVideo(
-                                context = context,
-                                sourceUri = Uri.parse(fileUri),
-                                baseName = title.substringBeforeLast('.'),
-                                trimStartMs = startMs,
-                                trimEndMs = endMs,
-                                voiceFile = voiceTake?.let { File(it.path) },
-                                voiceOffsetMs = voiceTake?.startOffsetMs ?: 0L,
-                                musicFile = musicFile,
-                                musicOffsetMs = musicOffsetMs,
-                                originalGain = origGain,
-                                voiceGain = voiceGain
-                            ) { msg -> exportingStatus = msg }
-                            exportingStatus = null
-                            context.showToast("Edited video saved to Movies/SnapVault")
-                        } catch (e: Exception) {
-                            exportingStatus = null
-                            context.showToast("Export failed: ${e.message ?: "error"}")
-                        }
-                    }
-                },
+                onClick = { startExport() },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Export edited video") }
             Spacer(Modifier.height(8.dp))
         }
+
+        Button(
+            onClick = { startExport() },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+        ) { Text("Export edited video") }
     }
 }
 
