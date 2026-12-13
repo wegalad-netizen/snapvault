@@ -56,9 +56,14 @@ fun HistoryScreen(db: DatabaseHelper, refreshTick: Int) {
     fun reload() {
         loading = true
         scope.launch {
-            val list = withContext(Dispatchers.IO) { db.getHistory() }
-            items = list
-            loading = false
+            try {
+                val list = withContext(Dispatchers.IO) { db.getHistory() }
+                items = list
+            } catch (e: Exception) {
+                context.showToast("Could not load history: ${e.message ?: "error"}")
+            } finally {
+                loading = false
+            }
         }
     }
 

@@ -31,16 +31,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.vidgrab.app.CrashReporter
 import com.vidgrab.app.VidGrabApp
 import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.update.Updater
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 class UpdateUiState {
@@ -63,6 +68,8 @@ fun VidGrabRoot(incomingUrl: String?) {
     var historyRefresh by remember { mutableIntStateOf(0) }
     val downloadState = remember { DownloadUiState() }
     val updateState = remember { UpdateUiState() }
+    var crashReport by remember { mutableStateOf<String?>(null) }
+    val clipboard = LocalClipboardManager.current
     val app = context.applicationContext as VidGrabApp
     val appVersion = remember { Updater.localVersion(context) }
 
@@ -151,6 +158,8 @@ fun VidGrabRoot(incomingUrl: String?) {
     // Silent update check once per launch.
     LaunchedEffect(Unit) {
         checkForUpdates(manual = false)
+        val report = withContext(Dispatchers.IO) { CrashReporter.readReport(context) }
+        if (!report.isNullOrBlank()) crashReport = report
     }
 
     if (updateState.showUpdateDialog && updateState.available != null) {
@@ -218,6 +227,36 @@ fun VidGrabRoot(incomingUrl: String?) {
             },
             dismissButton = {
                 TextButton(onClick = { updateState.showInstallDialog = false }) { Text("Later") }
+            }
+        )
+    }
+
+    if (crashReport != null) {
+        val reportText = crashReport!!
+        AlertDialog(
+            onDismissRequest = { crashReport = null },
+            title = { Text("Last crash report") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "VidGrab crashed last time. Please copy this report and send it in the chat so it can be fixed:",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(reportText.take(6000), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    clipboard.setText(AnnotatedString(reportText))
+                    context.showToast("Crash report copied — paste it in the chat")
+                }) { Text("Copy report") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    CrashReporter.clearReport(context)
+                    crashReport = null
+                }) { Text("Clear & close") }
             }
         )
     }
