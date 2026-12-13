@@ -31,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -45,12 +46,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.DatabaseHelper
+import com.vidgrab.app.update.UserStats
 import com.vidgrab.app.data.DownloadPrefs
 import com.vidgrab.app.data.HistoryItem
 import com.vidgrab.app.data.Platform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    }
+}
 
 @Composable
 fun HistoryScreen(
@@ -187,6 +204,7 @@ fun HistoryScreen(
 
 @Composable
 fun SettingsScreen(
+    db: DatabaseHelper,
     updateMessage: String?,
     checkingUpdate: Boolean,
     onCheckUpdate: () -> Unit,
@@ -202,6 +220,18 @@ fun SettingsScreen(
     var cookieText by remember { mutableStateOf("") }
     var cookieVersion by remember { mutableIntStateOf(0) }
     val hasCookies = remember(cookieVersion) { CookieStore.hasAny(context) }
+    val statsScope = rememberCoroutineScope()
+    var usersCount by remember { mutableStateOf<Long?>(null) }
+    var githubDownloads by remember { mutableStateOf<Long?>(null) }
+    var myDownloads by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(Unit) {
+        statsScope.launch {
+            myDownloads = runCatching { withContext(Dispatchers.IO) { db.getHistory().size } }.getOrNull()
+            usersCount = runCatching { UserStats.userCount(context) }.getOrNull()
+            githubDownloads = runCatching { UserStats.githubDownloads() }.getOrNull()
+        }
+    }
 
     if (showCookieDialog) {
         AlertDialog(
@@ -276,6 +306,20 @@ fun SettingsScreen(
                         Text(label, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Stats", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                StatRow("Users", usersCount?.toString() ?: "—")
+                StatRow("GitHub downloads", githubDownloads?.toString() ?: "—")
+                StatRow("Your downloads", myDownloads?.toString() ?: "—")
+                Text(
+                    "Users counts unique installs (anonymous, first launch only — no account or personal data).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

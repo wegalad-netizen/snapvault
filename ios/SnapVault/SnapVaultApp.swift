@@ -1466,12 +1466,18 @@ struct HistoryView: View {
 
 struct SettingsView: View {
     @AppStorage("themeMode") private var themeMode: String = "SYSTEM"
+    @State private var userCountText: String = "—"
     private var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
     }
     var body: some View {
         NavigationStack {
             Form {
+                Section(header: Text("Stats")) {
+                    LabeledContent("Users", value: userCountText)
+                    Text("Unique installs (anonymous, first launch only — no account or personal data).")
+                        .font(.footnote).foregroundColor(.secondary)
+                }
                 Section(header: Text("Appearance"), footer: Text("System follows your iPhone Dark Mode setting.")) {
                     Picker("Theme", selection: $themeMode) {
                         Text("System Default").tag("SYSTEM")
@@ -1496,6 +1502,14 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task {
+                if let url = URL(string: "https://abacus.jasoncameron.dev/info/snapvault/users"),
+                   let (data, _) = try? await URLSession.shared.data(from: url),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let v = obj["value"] as? NSNumber {
+                    userCountText = "\(v.intValue)"
+                }
+            }
         }
     }
 }
@@ -1527,6 +1541,14 @@ struct ContentView: View {
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }
         }
         .preferredColorScheme(themeMode == "DARK" ? .dark : (themeMode == "LIGHT" ? .light : nil))
+        .task {
+            // Anonymous install counter: hit once per install, then only read.
+            if !UserDefaults.standard.bool(forKey: "userCountRegistered"),
+               let url = URL(string: "https://abacus.jasoncameron.dev/hit/snapvault/users"),
+               (try? await URLSession.shared.data(from: url)) != nil {
+                UserDefaults.standard.set(true, forKey: "userCountRegistered")
+            }
+        }
         .sheet(isPresented: $showPlayer) {
             if let url = playingURL {
                 PlayerScreen(url: url, title: playingTitle)

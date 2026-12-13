@@ -339,6 +339,7 @@ fun VidGrabRoot(
                     }
                 )
                 else -> SettingsScreen(
+                    db = db,
                     updateMessage = updateState.message,
                     checkingUpdate = updateState.checking,
                     onCheckUpdate = { checkForUpdates(manual = true) },
