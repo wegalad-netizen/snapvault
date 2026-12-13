@@ -1536,6 +1536,19 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section(header: Text("About")) {
+                    LabeledContent("App", value: "SnapVault")
+                    LabeledContent("Version", value: version)
+                    LabeledContent("Owner", value: "SEEKER OF TRUTH")
+                    Text("SnapVault is a video downloader and voice-actor toolkit: download YouTube, TikTok and Facebook videos, practice lines, record voice-over, trim and export clips — all on-device, no account needed.")
+                        .font(.footnote).foregroundColor(.secondary)
+                    if let url = URL(string: "https://github.com/wegalad-netizen/snapvault") {
+                        Link("GitHub", destination: url)
+                    }
+                    if let url = URL(string: "https://github.com/wegalad-netizen/snapvault/releases") {
+                        Link("Releases", destination: url)
+                    }
+                }
                 Section(header: Text("Stats")) {
                     LabeledContent("Users", value: userCountText)
                     Text("Unique installs (anonymous, first launch only — no account or personal data).")
