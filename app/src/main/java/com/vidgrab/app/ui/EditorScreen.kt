@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -47,10 +48,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -473,6 +477,21 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            IconButton(
+                onClick = {
+                    val prev = undoSegments ?: return@IconButton
+                    segments = prev
+                    undoSegments = null
+                    selectedSegmentIndex = selectedSegmentIndex.coerceIn(0, prev.lastIndex)
+                    val seg = prev[selectedSegmentIndex]
+                    trimStartSec = seg.startSec
+                    trimEndSec = seg.endSec
+                    clipSpeed = seg.speed
+                },
+                enabled = undoSegments != null
+            ) {
+                Icon(Icons.Filled.Undo, contentDescription = "Undo")
+            }
             TextButton(onClick = { startExport() }) { Text("Export", fontWeight = FontWeight.Bold) }
         }
 
@@ -553,7 +572,15 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             }
 
             // Filmstrip track with draggable trim handles
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.width(52.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Filled.Movie, contentDescription = "Video track", modifier = Modifier.size(18.dp))
+                    Text("Video", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            BoxWithConstraints(modifier = Modifier.weight(1f).height(52.dp)) {
                 if (filmFrames.isNotEmpty()) {
                     Row(modifier = Modifier.fillMaxSize()) {
                         filmFrames.forEachIndexed { index, bmp ->
@@ -584,6 +611,21 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 if (durationMs > 0) {
                     val startX = maxWidth * (trimStartSec / durationSec)
                     val endX = maxWidth * (effectiveEndSec / durationSec)
+                    Box(
+                        Modifier
+                            .offset(x = startX)
+                            .width((endX - startX).coerceAtLeast(0.dp))
+                            .fillMaxHeight()
+                            .border(2.dp, Color.White, RoundedCornerShape(6.dp))
+                    )
+                    val filmPlayheadX = maxWidth * (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    Box(
+                        Modifier
+                            .offset(x = filmPlayheadX)
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(Color.Red)
+                    )
                     Box(
                         Modifier.width(startX.coerceAtLeast(0.dp)).fillMaxHeight()
                             .background(Color.Black.copy(alpha = 0.45f))
@@ -633,7 +675,18 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 }
             }
 
+            }
+
             // Waveform track with playhead + segment boundaries
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.width(52.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Filled.VolumeUp, contentDescription = "Audio track", modifier = Modifier.size(18.dp))
+                    Text("Audio", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                Box(Modifier.weight(1f)) {
             if (peaks.isNotEmpty()) {
                 val activeColor = MaterialTheme.colorScheme.primary
                 val idleColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -676,6 +729,15 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                                 )
                             }
                         }
+                        for (tick in 0..10) {
+                            val tickX = size.width * tick / 10f
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.35f),
+                                start = Offset(tickX, 0f),
+                                end = Offset(tickX, size.height * 0.25f),
+                                strokeWidth = 1.5f
+                            )
+                        }
                         val playheadX = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) * size.width
                         drawLine(
                             color = Color.Red,
@@ -686,11 +748,35 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                     }
                 }
             }
+                }
+            }
 
-            // Voice track bar
+            // Voice track bar (drag to reposition)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.width(52.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = "Voice track", modifier = Modifier.size(18.dp))
+                    Text("Voice", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                Box(Modifier.weight(1f)) {
             voiceTake?.let { take ->
                 if (durationMs > 0 && voiceDurationMs > 0) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+                    BoxWithConstraints(
+                        modifier = Modifier.fillMaxWidth().height(20.dp)
+                            .pointerInput(durationMs, take.path) {
+                                detectHorizontalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    if (durationMs > 0 && size.width > 0) {
+                                        val deltaMs = (dragAmount / size.width * durationMs).toLong()
+                                        voiceTake = take.copy(
+                                            startOffsetMs = (take.startOffsetMs + deltaMs).coerceIn(0L, durationMs)
+                                        )
+                                    }
+                                }
+                            }
+                    ) {
                         val startFrac = (take.startOffsetMs.coerceAtLeast(0) / durationMs.toFloat()).coerceIn(0f, 1f)
                         val endFrac = (((take.startOffsetMs + voiceDurationMs).toFloat() / durationMs)).coerceIn(startFrac, 1f)
                         Box(
@@ -707,11 +793,33 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                     }
                 }
             }
+                }
+            }
 
-            // Music track bar
+            // Music track bar (drag to reposition)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.width(52.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(Icons.Filled.MusicNote, contentDescription = "Music track", modifier = Modifier.size(18.dp))
+                    Text("Music", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                Box(Modifier.weight(1f)) {
             musicFile?.let {
                 if (durationMs > 0 && musicDurationMs > 0) {
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth().height(20.dp)) {
+                    BoxWithConstraints(
+                        modifier = Modifier.fillMaxWidth().height(20.dp)
+                            .pointerInput(durationMs, musicFile?.absolutePath) {
+                                detectHorizontalDragGestures { change, dragAmount ->
+                                    change.consume()
+                                    if (durationMs > 0 && size.width > 0) {
+                                        val deltaMs = (dragAmount / size.width * durationMs).toLong()
+                                        musicOffsetMs = (musicOffsetMs + deltaMs).coerceIn(0L, durationMs)
+                                    }
+                                }
+                            }
+                    ) {
                         val startFrac = (musicOffsetMs.coerceAtLeast(0) / durationMs.toFloat()).coerceIn(0f, 1f)
                         val endFrac = (((musicOffsetMs + musicDurationMs).toFloat() / durationMs)).coerceIn(startFrac, 1f)
                         Box(
@@ -726,6 +834,8 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                             Text(musicName ?: "Music", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1)
                         }
                     }
+                }
+            }
                 }
             }
         }
