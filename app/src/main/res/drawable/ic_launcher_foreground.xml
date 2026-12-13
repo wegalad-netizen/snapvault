@@ -4,7 +4,29 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Offset dark-red copy underneath for the folded-ribbon depth -->
+    <group
+        android:translateX="3"
+        android:translateY="3">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M70,38 C62,29 48,28 41,36 C34,44 38,52 50,55 C61,58 71,61 71,69 C71,78 59,84 48,81 C42,79 37,76 35,72"
+            android:strokeWidth="12"
+            android:strokeColor="#5C060B"
+            android:strokeLineCap="round" />
+    </group>
+    <!-- Main red S ribbon -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M38,32 L78,54 L38,76 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M70,38 C62,29 48,28 41,36 C34,44 38,52 50,55 C61,58 71,61 71,69 C71,78 59,84 48,81 C42,79 37,76 35,72"
+        android:strokeWidth="12"
+        android:strokeColor="#E50914"
+        android:strokeLineCap="round" />
+    <!-- Darker fold band across the middle, like the shaded ribbon fold -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M50,55 C54,56 58,57 61,58"
+        android:strokeWidth="12"
+        android:strokeColor="#9B0B13"
+        android:strokeLineCap="butt" />
 </vector>
