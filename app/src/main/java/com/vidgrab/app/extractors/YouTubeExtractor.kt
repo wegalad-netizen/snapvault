@@ -75,11 +75,11 @@ object YouTubeExtractor {
             .put("osVersion", "18.3.2.22D82")
     )
 
-    fun extract(rawUrl: String): VideoInfo {
+    suspend fun extract(rawUrl: String, cookieHeader: String? = null): VideoInfo {
         val videoId = extractVideoId(rawUrl)
             ?: throw ExtractionException("Could not find a YouTube video ID in that link")
 
-        val visitorData = fetchVisitorData(videoId)
+        val visitorData = fetchVisitorData(videoId, cookieHeader)
         val androidSpec = androidClient()
         val iosSpec = iosProducerClient()
         val visionSpec = visionosClient()
@@ -89,7 +89,7 @@ object YouTubeExtractor {
             visionSpec.context.put("visitorData", visitorData)
         }
 
-        val androidResp = player(videoId, androidSpec, visitorData)
+        val androidResp = player(videoId, androidSpec, visitorData, cookieHeader)
         val androidStatus = androidResp.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
         if (androidStatus != "OK" && androidResp.optJSONObject("streamingData") == null) {
             val reason = androidResp.optJSONObject("playabilityStatus")?.optString("reason").orEmpty()
@@ -98,7 +98,7 @@ object YouTubeExtractor {
             )
         }
 
-        val iosResp = runCatching { player(videoId, iosSpec, visitorData) }.getOrNull()
+        val iosResp = runCatching { player(videoId, iosSpec, visitorData, cookieHeader) }.getOrNull()
         val iosData = iosResp?.optJSONObject("streamingData")
 
         val details = androidResp.optJSONObject("videoDetails")
@@ -125,7 +125,7 @@ object YouTubeExtractor {
             }
             // Merge higher-resolution MP4 streams from the VISIONOS client
             // (1440p/2160p and beyond when the video has them).
-            val visionResp = runCatching { player(videoId, visionSpec, visitorData) }.getOrNull()
+            val visionResp = runCatching { player(videoId, visionSpec, visitorData, cookieHeader) }.getOrNull()
             val visionAdaptive = visionResp?.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
             if (visionAdaptive != null) {
                 val knownHeights = videos.map { it.optInt("height") }.toMutableSet()
@@ -222,11 +222,16 @@ object YouTubeExtractor {
         )
     }
 
-    private fun fetchVisitorData(videoId: String): String? {
+    private fun fetchVisitorData(videoId: String, cookieHeader: String? = null): String? {
         return try {
+            val headers = mutableMapOf(
+                "User-Agent" to Net.DESKTOP_UA,
+                "Accept-Language" to "en-US,en;q=0.9"
+            )
+            if (!cookieHeader.isNullOrBlank()) headers["Cookie"] = cookieHeader
             val (_, body) = Net.getText(
                 "https://www.youtube.com/watch?v=$videoId&hl=en",
-                mapOf("User-Agent" to Net.DESKTOP_UA, "Accept-Language" to "en-US,en;q=0.9")
+                headers
             )
             Regex(""""visitorData":"(.*?)"""").find(body)?.groupValues?.get(1)?.let { unescapeEmbeddedJson(it) }
         } catch (e: Exception) {
@@ -234,7 +239,7 @@ object YouTubeExtractor {
         }
     }
 
-    private fun player(videoId: String, client: ClientSpec, visitorData: String?): JSONObject {
+    private fun player(videoId: String, client: ClientSpec, visitorData: String?, cookieHeader: String? = null): JSONObject {
         val ctx = JSONObject()
             .put("client", client.context)
             .put("user", JSONObject().put("lockedSafetyMode", false))
@@ -260,6 +265,7 @@ object YouTubeExtractor {
             "Accept-Language" to "en-US,en;q=0.9"
         )
         if (!visitorData.isNullOrBlank()) headers["X-Goog-Visitor-Id"] = visitorData
+        if (!cookieHeader.isNullOrBlank()) headers["Cookie"] = cookieHeader
 
         val requestBody = body.toString().toRequestBody("application/json".toMediaType())
         val (_, text) = Net.postText(
@@ -272,6 +278,28 @@ object YouTubeExtractor {
         } catch (e: Exception) {
             throw IOException("YouTube returned an unreadable response")
         }
+    }
+
+    fun playlistId(url: String): String? =
+        Regex("[?&]list=([\\w-]+)").find(url)?.groupValues?.get(1)
+
+    /** Blocking call — returns up to 50 canonical watch URLs from a playlist page. */
+    fun fetchPlaylistVideoUrls(rawUrl: String, cookieHeader: String? = null): List<String> {
+        val listId = playlistId(rawUrl)
+            ?: throw ExtractionException("Could not find a playlist ID in that link")
+        val headers = mutableMapOf(
+            "User-Agent" to Net.DESKTOP_UA,
+            "Accept-Language" to "en-US,en;q=0.9"
+        )
+        if (!cookieHeader.isNullOrBlank()) headers["Cookie"] = cookieHeader
+        val (_, body) = Net.getText("https://www.youtube.com/playlist?list=$listId", headers)
+        val seen = linkedSetOf<String>()
+        for (m in Regex(""""videoId":"([\w-]{11})"""").findAll(body)) {
+            seen.add(m.groupValues[1])
+            if (seen.size >= 50) break
+        }
+        if (seen.isEmpty()) throw ExtractionException("No videos found in that playlist (it may be private)")
+        return seen.map { "https://www.youtube.com/watch?v=$it" }
     }
 
     private fun pickThumbnail(thumbs: JSONArray?): String? {

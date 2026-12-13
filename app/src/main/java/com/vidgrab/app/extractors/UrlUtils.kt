@@ -1,5 +1,7 @@
 package com.vidgrab.app.extractors
 
+import android.content.Context
+import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
 
@@ -16,14 +18,40 @@ object UrlUtils {
         }
     }
 
-    /** Blocking call — must be executed on an IO dispatcher. */
-    fun extract(rawUrl: String): VideoInfo {
+    /** Must be executed on an IO dispatcher (WebView fallback switches to Main internally). */
+    suspend fun extract(rawUrl: String, context: Context? = null): VideoInfo {
         val url = rawUrl.trim()
         if (url.isBlank()) throw ExtractionException("Paste a video link first")
-        return when (detect(url)) {
-            Platform.YOUTUBE -> YouTubeExtractor.extract(url)
-            Platform.TIKTOK -> TikTokExtractor.extract(url)
-            Platform.FACEBOOK -> FacebookExtractor.extract(url)
+        val platform = detect(url)
+        val cookieHeader = CookieStore.get(context, platform)
+        return when (platform) {
+            Platform.YOUTUBE -> YouTubeExtractor.extract(url, cookieHeader)
+            Platform.TIKTOK -> {
+                try {
+                    TikTokExtractor.extract(url, cookieHeader)
+                } catch (e: ExtractionException) {
+                    // Browser fallback: a real WebView often gets the data
+                    // when the plain web request is blocked.
+                    val html = if (context != null) {
+                        try {
+                            WebViewFallback.tikTokPage(context, url)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else null
+                    if (html != null) {
+                        try {
+                            return TikTokExtractor.parseUniversal(
+                                html, url.substringBefore('?')
+                            )
+                        } catch (_: ExtractionException) {
+                            throw e
+                        }
+                    }
+                    throw e
+                }
+            }
+            Platform.FACEBOOK -> FacebookExtractor.extract(url, context, cookieHeader)
             Platform.UNKNOWN -> throw ExtractionException(
                 "Unsupported link. Paste a YouTube, TikTok or Facebook video link."
             )

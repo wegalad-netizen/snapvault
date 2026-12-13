@@ -1,5 +1,6 @@
 package com.vidgrab.app.extractors
 
+import android.content.Context
 import com.vidgrab.app.data.FormatOption
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
@@ -8,7 +9,7 @@ import java.io.IOException
 
 object FacebookExtractor {
 
-    private fun findVideoId(url: String): String? {
+    fun findVideoId(url: String): String? {
         val patterns = listOf(
             Regex("[?&]v=(\\d+)"),
             Regex("/videos/(\\d+)"),
@@ -21,7 +22,7 @@ object FacebookExtractor {
     }
 
     /** Searches a fetched page (share/short-link landing page) for the canonical video ID. */
-    private fun findVideoIdInHtml(html: String): String? {
+    fun findVideoIdInHtml(html: String): String? {
         // og:url / canonical usually points at the real video page.
         metaContent(html, "og:url")?.let { og ->
             findVideoId(decodeHtmlEntities(og))?.let { return it }
@@ -39,11 +40,12 @@ object FacebookExtractor {
         return null
     }
 
-    fun extract(rawUrl: String): VideoInfo {
-        val headers = mapOf(
+    suspend fun extract(rawUrl: String, context: Context? = null, cookieHeader: String? = null): VideoInfo {
+        val headers = mutableMapOf(
             "User-Agent" to Net.DESKTOP_UA,
             "Accept-Language" to "en-US,en;q=0.9"
         )
+        if (!cookieHeader.isNullOrBlank()) headers["Cookie"] = cookieHeader
         // Pull the first URL out of the pasted text (shares often include extra words).
         val urlOnly = Regex("""https?://\S+""").find(rawUrl)?.value
             ?.trimEnd(',', '"', '\'') ?: rawUrl.trim()
@@ -72,6 +74,19 @@ object FacebookExtractor {
                     videoId = findVideoId(finalUrl) ?: findVideoIdInHtml(body)
                     if (videoId != null) break
                 } catch (e: Exception) { /* try the next agent */ }
+            }
+        }
+
+        // Browser fallback: load the link in a real WebView and read its canonical URL.
+        if (videoId == null && context != null) {
+            val candidates = try {
+                WebViewFallback.facebookCandidates(context, urlOnly)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (candidate in candidates) {
+                videoId = findVideoId(candidate) ?: findVideoIdInHtml(candidate)
+                if (videoId != null) break
             }
         }
 

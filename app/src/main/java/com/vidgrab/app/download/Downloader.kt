@@ -59,9 +59,10 @@ class Downloader(private val context: Context) {
             val uri: Uri = if (format.isCombined) {
                 onProgress(null, "Downloading HD video track…")
                 val workDir = File(context.cacheDir, "dl").apply { mkdirs() }
-                val videoFile = File(workDir, "v_${UUID.randomUUID()}.mp4")
-                val audioFile = File(workDir, "a_${UUID.randomUUID()}.m4a")
+                val videoFile = partialFileFor(format.videoUrl!!)
+                val audioFile = partialFileFor(format.audioUrl!!)
                 val outFile = File(workDir, "o_${UUID.randomUUID()}.mp4")
+                var combinedDone = false
                 try {
                     downloadRaw(format.videoUrl!!, format.videoHeaders, videoFile) { p, _ ->
                         onProgress(p?.times(0.85f), "Downloading video…")
@@ -73,10 +74,15 @@ class Downloader(private val context: Context) {
                     remux(videoFile, audioFile, outFile)
                     ensureActive()
                     onProgress(0.99f, "Saving to gallery…")
-                    copyToMediaStore(outFile, fileName, mime, isAudio = false)
+                    val copied = copyToMediaStore(outFile, fileName, mime, isAudio = false)
+                    combinedDone = true
+                    copied
                 } finally {
-                    videoFile.delete()
-                    audioFile.delete()
+                    // Partials stay on pause/cancel so a later resume continues; deleted only after success.
+                    if (combinedDone) {
+                        videoFile.delete()
+                        audioFile.delete()
+                    }
                     outFile.delete()
                 }
             } else {
@@ -85,8 +91,7 @@ class Downloader(private val context: Context) {
                 var lastError: Exception? = null
                 var downloadedUri: Uri? = null
                 for ((index, candidate) in candidates.withIndex()) {
-                    val workDir = File(context.cacheDir, "dl").apply { mkdirs() }
-                    val dest = File(workDir, "single_${UUID.randomUUID()}.part")
+                    val dest = partialFileFor(candidate)
                     try {
                         downloadRaw(candidate, format.headers, dest) { p, _ ->
                             onProgress(p, if (index == 0) "Downloading…" else "Downloading (mirror ${index + 1})…")
@@ -101,7 +106,8 @@ class Downloader(private val context: Context) {
                             onProgress(null, "Primary link failed, trying another mirror…")
                         }
                     } finally {
-                        dest.delete()
+                        // Keep the partial file on pause/failure for restart-safe resume.
+                        if (downloadedUri != null) dest.delete()
                     }
                 }
                 downloadedUri ?: throw IOException(
@@ -178,6 +184,24 @@ class Downloader(private val context: Context) {
             put(MediaStore.MediaColumns.IS_PENDING, 0)
         }
         runCatching { context.contentResolver.update(uri, values, null, null) }
+    }
+
+    /** Deterministic partial-file path per URL, so paused downloads can resume later (even after restart). */
+    private fun partialFileFor(url: String): File {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(url.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }.take(32)
+        val dir = File(context.cacheDir, "partials").apply { mkdirs() }
+        return File(dir, "$hex.part")
+    }
+
+    fun deletePartialFiles(format: FormatOption) {
+        val urls = mutableListOf<String>()
+        format.url?.let { urls.add(it) }
+        urls.addAll(format.fallbackUrls)
+        format.videoUrl?.let { urls.add(it) }
+        format.audioUrl?.let { urls.add(it) }
+        for (u in urls) runCatching { partialFileFor(u).delete() }
     }
 
     /** Downloads with up to 3 attempts, resuming from the partial file when the server supports Range. */

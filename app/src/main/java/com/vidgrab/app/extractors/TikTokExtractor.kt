@@ -1,6 +1,7 @@
 package com.vidgrab.app.extractors
 
 import android.util.Base64
+import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.FormatOption
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
@@ -95,7 +96,8 @@ object TikTokExtractor {
         return page
     }
 
-    fun extract(rawUrl: String): VideoInfo {
+    suspend fun extract(rawUrl: String, importedCookies: String? = null): VideoInfo {
+        cookies.putAll(CookieStore.parsePairs(importedCookies))
         // Resolve short links (vm.tiktok.com / vt.tiktok.com) to the canonical URL.
         var targetUrl = rawUrl
         if (rawUrl.contains("vm.tiktok.com") || rawUrl.contains("vt.tiktok.com")) {
@@ -108,9 +110,12 @@ object TikTokExtractor {
         val fetchUrl = if (targetUrl.contains('?')) targetUrl else "$targetUrl?lang=en"
         val page = fetchPage(fetchUrl)
         val canonical = page.finalUrl.substringBefore('?')
+        return parseUniversal(page.html, canonical)
+    }
 
+    fun parseUniversal(html: String, canonical: String): VideoInfo {
         val udMatch = Regex("""<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)</script>""")
-            .find(page.html)
+            .find(html)
             ?: throw ExtractionException("TikTok did not return video data. The video may be private or removed.")
         val root = JSONObject(udMatch.groupValues[1])
         val scope = root.optJSONObject("__DEFAULT_SCOPE__")

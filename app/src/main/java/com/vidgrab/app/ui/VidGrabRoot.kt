@@ -169,6 +169,7 @@ fun VidGrabRoot(
     // Silent update check once per launch.
     LaunchedEffect(Unit) {
         DownloadHub.onFinished = { historyRefresh++ }
+        DownloadHub.restore(context)
         checkForUpdates(manual = false)
         val report = withContext(Dispatchers.IO) { CrashReporter.readReport(context) }
         if (!report.isNullOrBlank()) crashReport = report

@@ -14,10 +14,12 @@ class DownloadUiState {
     var completedFileName by mutableStateOf<String?>(null)
     var completedUri by mutableStateOf<String?>(null)
     var queuedCount by mutableStateOf(0)
+    var paused by mutableStateOf(false)
     var job: Job? = null
 
     fun begin(title: String) {
         active = true
+        paused = false
         progress = null
         message = "Starting download…"
         this.title = title

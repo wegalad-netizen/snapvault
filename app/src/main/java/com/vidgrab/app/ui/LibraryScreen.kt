@@ -1,6 +1,7 @@
 package com.vidgrab.app.ui
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -22,8 +23,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -32,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +61,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class LibrarySort(val label: String) {
+    NEWEST("Newest"), OLDEST("Oldest"), NAME("Name"), LARGEST("Largest"), SMALLEST("Smallest")
+}
+
 data class LibraryFile(
     val uri: String,
     val name: String,
@@ -76,6 +84,24 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
     var files by remember { mutableStateOf<List<LibraryFile>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var deleteTarget by remember { mutableStateOf<LibraryFile?>(null) }
+    var renameTarget by remember { mutableStateOf<LibraryFile?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var searchText by remember { mutableStateOf("") }
+    var sortMode by remember { mutableStateOf(LibrarySort.NEWEST) }
+
+    val duplicateKeys = remember(files) {
+        files.groupingBy { "${it.name.lowercase()}|${it.sizeBytes}" }.eachCount()
+            .filter { it.value > 1 }.keys.toSet()
+    }
+    val visibleFiles = files
+        .filter { searchText.isBlank() || it.name.contains(searchText, ignoreCase = true) }
+        .sortedWith(when (sortMode) {
+            LibrarySort.NEWEST -> compareByDescending { it.dateAddedMs }
+            LibrarySort.OLDEST -> compareBy { it.dateAddedMs }
+            LibrarySort.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            LibrarySort.LARGEST -> compareByDescending { it.sizeBytes }
+            LibrarySort.SMALLEST -> compareBy { it.sizeBytes }
+        })
 
     fun reload() {
         loading = true
@@ -117,6 +143,54 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
         )
     }
 
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename file") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("File name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val newName = renameText.trim()
+                        renameTarget = null
+                        if (newName.isNotBlank()) {
+                            scope.launch {
+                                val updated = withContext(Dispatchers.IO) {
+                                    val values = ContentValues().apply {
+                                        put(MediaStore.MediaColumns.DISPLAY_NAME, newName)
+                                    }
+                                    runCatching {
+                                        context.contentResolver.update(Uri.parse(target.uri), values, null, null)
+                                    }.getOrDefault(0)
+                                }
+                                if (updated > 0) {
+                                    files = files.map {
+                                        if (it.uri == target.uri) it.copy(name = newName) else it
+                                    }
+                                    context.showToast("Renamed")
+                                } else {
+                                    context.showToast("Could not rename that file")
+                                }
+                            }
+                        }
+                    },
+                    enabled = renameText.isNotBlank()
+                ) { Text("Rename") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -132,6 +206,38 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (files.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "${files.size} files • ${formatSize(files.sumOf { it.sizeBytes })} total",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = searchText,
+                onValueChange = { searchText = it },
+                label = { Text("Search files") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                LibrarySort.entries.forEach { option ->
+                    TextButton(onClick = { sortMode = option }) {
+                        Text(
+                            option.label,
+                            color = if (sortMode == option) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (sortMode == option) FontWeight.Bold else FontWeight.Normal,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(12.dp))
 
         when {
@@ -155,7 +261,7 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
             }
             else -> {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
-                    items(files, key = { it.uri }) { file ->
+                    items(visibleFiles, key = { it.uri }) { file ->
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 if (file.isAudio) {
@@ -197,6 +303,9 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                                         formatDate(file.dateAddedMs)
                                     ).joinToString(" • ")
                                     Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (duplicateKeys.contains("${file.name.lowercase()}|${file.sizeBytes}")) {
+                                        Text("Duplicate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.SemiBold)
+                                    }
                                     Text(file.relativePath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.height(4.dp))
                                     Row {
@@ -207,6 +316,12 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                                         }
                                         IconButton(onClick = { shareLibraryFile(context, file) }) {
                                             Icon(Icons.Filled.Share, contentDescription = "Share")
+                                        }
+                                        IconButton(onClick = {
+                                            renameTarget = file
+                                            renameText = file.name
+                                        }) {
+                                            Icon(Icons.Filled.Edit, contentDescription = "Rename")
                                         }
                                         IconButton(onClick = { deleteTarget = file }) {
                                             Icon(

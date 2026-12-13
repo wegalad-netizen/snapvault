@@ -42,12 +42,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vidgrab.app.download.DownloadHub
 import com.vidgrab.app.download.DownloadUiState
+import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
 import com.vidgrab.app.data.formatDuration
 import com.vidgrab.app.data.formatSize
 import com.vidgrab.app.extractors.UrlUtils
+import com.vidgrab.app.extractors.YouTubeExtractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -69,6 +71,8 @@ fun DownloadScreen(
     var selectedFormatId by remember { mutableStateOf<String?>(null) }
     var fetching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var batchMode by remember { mutableStateOf(false) }
+    var batchStatus by remember { mutableStateOf<String?>(null) }
 
     fun fetchVideo() {
         val u = urlText.trim()
@@ -81,7 +85,7 @@ fun DownloadScreen(
         info = null
         scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { UrlUtils.extract(u) }
+                val result = withContext(Dispatchers.IO) { UrlUtils.extract(u, context) }
                 info = result
                 selectedFormatId = result.formats.firstOrNull()?.id
             } catch (e: CancellationException) {
@@ -98,6 +102,78 @@ fun DownloadScreen(
         if (!initialUrl.isNullOrBlank()) {
             urlText = initialUrl
             fetchVideo()
+        }
+    }
+
+    // One-time per launch: offer a supported link already on the clipboard.
+    LaunchedEffect(Unit) {
+        if (!DownloadHub.clipboardChecked) {
+            DownloadHub.clipboardChecked = true
+            if (urlText.isEmpty() && initialUrl.isNullOrBlank()) {
+                val clip = clipboard.getText()?.text
+                if (!clip.isNullOrBlank() && UrlUtils.detect(clip) != Platform.UNKNOWN) {
+                    urlText = clip.trim().lines().firstOrNull { it.contains("://") }?.trim() ?: clip.trim()
+                    context.showToast("Link on clipboard — tap Fetch video")
+                }
+            }
+        }
+    }
+
+    fun queueBatch() {
+        val text = urlText.trim()
+        if (text.isEmpty()) {
+            error = "Paste links first"
+            return
+        }
+        fetching = true
+        error = null
+        batchStatus = "Working…"
+        scope.launch {
+            var queued = 0
+            var failed = 0
+            try {
+                val urls = withContext(Dispatchers.IO) {
+                    val tokens = Regex("https?://\\S+").findAll(text)
+                        .map { it.value.trimEnd(',', '"', '\'') }
+                        .distinct()
+                        .toList()
+                    val playlistToken = tokens.firstOrNull {
+                        it.contains("/playlist") && YouTubeExtractor.playlistId(it) != null
+                    }
+                    if (playlistToken != null && (tokens.size == 1 || tokens.first() == playlistToken)) {
+                        YouTubeExtractor.fetchPlaylistVideoUrls(
+                            playlistToken,
+                            CookieStore.get(context, Platform.YOUTUBE)
+                        )
+                    } else {
+                        tokens.take(50)
+                    }
+                }
+                for (u in urls) {
+                    try {
+                        val inf = withContext(Dispatchers.IO) { UrlUtils.extract(u, context) }
+                        val fmt = inf.formats.firstOrNull()
+                        if (fmt != null) {
+                            DownloadHub.enqueue(context, inf, fmt)
+                            queued++
+                        } else {
+                            failed++
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed++
+                    }
+                    batchStatus = "Queued $queued • failed $failed"
+                }
+                batchStatus = "Batch done: $queued queued, $failed failed. Downloads run in the background."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                batchStatus = "Batch failed: ${friendlyError(e)}"
+            } finally {
+                fetching = false
+            }
         }
     }
 
@@ -120,8 +196,9 @@ fun DownloadScreen(
         OutlinedTextField(
             value = urlText,
             onValueChange = { urlText = it; error = null },
-            label = { Text("Video link") },
-            placeholder = { Text("https://…") },
+            label = { Text(if (batchMode) "Video links (one per line, or a playlist link)" else "Video link") },
+            placeholder = { Text(if (batchMode) "Paste several links…" else "https://…") },
+            minLines = if (batchMode) 3 else 1,
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -136,9 +213,14 @@ fun DownloadScreen(
                 }
             }) { Text("Paste") }
             TextButton(
-                onClick = { urlText = ""; info = null; error = null; selectedFormatId = null },
+                onClick = { urlText = ""; info = null; error = null; selectedFormatId = null; batchStatus = null },
                 enabled = urlText.isNotEmpty()
             ) { Text("Clear") }
+            OutlinedButton(onClick = {
+                batchMode = !batchMode
+                info = null
+                batchStatus = null
+            }) { Text(if (batchMode) "Batch: ON" else "Batch links") }
             if (detected != Platform.UNKNOWN) {
                 Text(
                     "Detected: ${detected.label}",
@@ -149,17 +231,25 @@ fun DownloadScreen(
         }
 
         Button(
-            onClick = { fetchVideo() },
+            onClick = { if (batchMode) queueBatch() else fetchVideo() },
             enabled = !fetching && urlText.isNotBlank(),
             modifier = Modifier.fillMaxWidth()
         ) {
             if (fetching) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(8.dp))
-                Text("Fetching video info…")
+                Text(if (batchMode) "Queueing downloads…" else "Fetching video info…")
             } else {
-                Text("Fetch video")
+                Text(if (batchMode) "Queue all downloads" else "Fetch video")
             }
+        }
+
+        if (batchMode && batchStatus != null) {
+            Text(
+                batchStatus!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         if (error != null) {
@@ -177,7 +267,7 @@ fun DownloadScreen(
         }
 
         // Download progress / result (survives tab switches via appScope + shared state)
-        if (state.active || state.error != null || state.completedFileName != null) {
+        if (state.active || state.paused || state.error != null || state.completedFileName != null) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(state.title.ifBlank { "Download" }, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -197,7 +287,14 @@ fun DownloadScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        OutlinedButton(onClick = { state.job?.cancel() }) { Text("Cancel current download") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { DownloadHub.pauseCurrent(context) }) { Text("Pause") }
+                            OutlinedButton(onClick = { DownloadHub.cancelCurrent(context) }) { Text("Cancel") }
+                        }
+                    }
+                    if (state.paused && !state.active) {
+                        Text(state.message, style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = { DownloadHub.resumePaused(context) }) { Text("Resume paused download") }
                     }
                     if (state.error != null) {
                         Text(state.error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)

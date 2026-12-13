@@ -20,12 +20,15 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,8 +42,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.DatabaseHelper
+import com.vidgrab.app.data.DownloadPrefs
 import com.vidgrab.app.data.HistoryItem
+import com.vidgrab.app.data.Platform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -188,6 +194,60 @@ fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit
 ) {
+    val context = LocalContext.current
+    var wifiOnly by remember { mutableStateOf(DownloadPrefs.wifiOnly(context)) }
+    var showCookieDialog by remember { mutableStateOf(false) }
+    var cookiePlatform by remember { mutableStateOf(Platform.YOUTUBE) }
+    var cookieText by remember { mutableStateOf("") }
+    var cookieVersion by remember { mutableIntStateOf(0) }
+    val hasCookies = remember(cookieVersion) { CookieStore.hasAny(context) }
+
+    if (showCookieDialog) {
+        AlertDialog(
+            onDismissRequest = { showCookieDialog = false },
+            title = { Text("Import cookies") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Optional: paste cookies from a browser where you're logged in. This can unlock age-restricted or login-walled videos. Stored only on this phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    listOf(Platform.YOUTUBE, Platform.TIKTOK, Platform.FACEBOOK).forEach { p ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().clickable { cookiePlatform = p },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = cookiePlatform == p, onClick = { cookiePlatform = p })
+                            Text(p.label)
+                        }
+                    }
+                    OutlinedTextField(
+                        value = cookieText,
+                        onValueChange = { cookieText = it },
+                        label = { Text("Cookie header or cookies.txt") },
+                        minLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val count = CookieStore.save(context, cookiePlatform, cookieText)
+                    cookieVersion++
+                    showCookieDialog = false
+                    context.showToast(
+                        if (count > 0) "$count cookies saved for ${cookiePlatform.label}"
+                        else "No cookies found in that text"
+                    )
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCookieDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -213,6 +273,58 @@ fun SettingsScreen(
                         RadioButton(selected = themeMode == mode, onClick = { onThemeModeChange(mode) })
                         Spacer(Modifier.width(8.dp))
                         Text(label, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Downloads", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Wi-Fi only", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Pause downloads automatically until Wi-Fi is available.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = wifiOnly,
+                        onCheckedChange = { enabled ->
+                            wifiOnly = enabled
+                            DownloadPrefs.setWifiOnly(context, enabled)
+                        }
+                    )
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Advanced: cookies", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Optional browser cookies can help with age-restricted or login-walled videos. They stay only on this phone and can be cleared anytime.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(onClick = {
+                    cookieText = ""
+                    showCookieDialog = true
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Import cookies")
+                }
+                if (hasCookies) {
+                    OutlinedButton(
+                        onClick = {
+                            CookieStore.clearAll(context)
+                            cookieVersion++
+                            context.showToast("Saved cookies cleared")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Clear saved cookies", color = MaterialTheme.colorScheme.error)
                     }
                 }
             }
