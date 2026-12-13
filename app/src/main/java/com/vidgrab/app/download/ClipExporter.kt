@@ -21,6 +21,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
+import kotlin.math.roundToInt
 
 /**
  * Extracts audio (M4A copy or WAV decode) and trims clips from saved videos,
@@ -389,6 +390,8 @@ object ClipExporter {
         originalGain: Float = 1f,
         voiceGain: Float = 1f,
         musicGain: Float = 0.7f,
+        rotationDegrees: Int = 0,
+        speed: Float = 1f,
         onProgress: (String) -> Unit = {}
     ): Uri = withContext(Dispatchers.IO) {
         val input = copyToTemp(context, sourceUri)
@@ -400,7 +403,11 @@ object ClipExporter {
         val endUs = if (trimEndMs == Long.MAX_VALUE) Long.MAX_VALUE else trimEndMs * 1000
         try {
             onProgress("Trimming video…")
-            muxFiltered(input, videoOnly, startUs, endUs, includeVideo = true, includeAudio = false)
+            muxFiltered(
+                input, videoOnly, startUs, endUs,
+                includeVideo = true, includeAudio = false,
+                rotationDegrees = rotationDegrees, timeScale = speed
+            )
 
             onProgress("Mixing audio…")
             val (vSamples, vRate, vCh) = decodeToShorts(input, trimStartMs, trimEndMs)
@@ -418,7 +425,12 @@ object ClipExporter {
             }
 
             onProgress("Encoding audio…")
-            encodePcmToM4a(out, vRate, vCh, aacFile)
+            val encodeRate = if (speed != 1f && voiceFile == null && musicFile == null) {
+                (vRate * speed).roundToInt().coerceAtLeast(8000)
+            } else {
+                vRate
+            }
+            encodePcmToM4a(out, encodeRate, vCh, aacFile)
 
             onProgress("Muxing final video…")
             remuxTwoFiles(videoOnly, aacFile, finalOut)
@@ -665,7 +677,9 @@ object ClipExporter {
         startUs: Long,
         endUs: Long,
         includeVideo: Boolean,
-        includeAudio: Boolean
+        includeAudio: Boolean,
+        rotationDegrees: Int = 0,
+        timeScale: Float = 1f
     ) {
         val extractor = MediaExtractor()
         var muxer: MediaMuxer? = null
@@ -675,7 +689,17 @@ object ClipExporter {
             val trackMap = mutableMapOf<Int, Int>()
             if (includeVideo) {
                 val idx = findTrack(extractor, wantVideo = true)
-                if (idx >= 0) trackMap[idx] = muxer.addTrack(extractor.getTrackFormat(idx))
+                if (idx >= 0) {
+                    val srcFormat = extractor.getTrackFormat(idx)
+                    val outFormat = if (rotationDegrees != 0) {
+                        MediaFormat(srcFormat).apply {
+                            setInteger(MediaFormat.KEY_ROTATION, rotationDegrees)
+                        }
+                    } else {
+                        srcFormat
+                    }
+                    trackMap[idx] = muxer.addTrack(outFormat)
+                }
             }
             if (includeAudio) {
                 val idx = findTrack(extractor, wantVideo = false)
@@ -700,7 +724,12 @@ object ClipExporter {
                     val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
                         MediaCodec.BUFFER_FLAG_KEY_FRAME
                     } else 0
-                    info.set(0, size, (timeUs - startUs).coerceAtLeast(0), flags)
+                    val outTimeUs = if (timeScale == 1f) {
+                        (timeUs - startUs).coerceAtLeast(0)
+                    } else {
+                        ((timeUs - startUs).toFloat() / timeScale).toLong().coerceAtLeast(0)
+                    }
+                    info.set(0, size, outTimeUs, flags)
                     muxer.writeSampleData(outTrack, buffer, info)
                 }
                 extractor.advance()

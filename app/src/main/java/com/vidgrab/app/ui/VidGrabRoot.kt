@@ -77,6 +77,8 @@ fun VidGrabRoot(
     var playingUri by remember { mutableStateOf<String?>(null) }
     var playingTitle by remember { mutableStateOf("") }
     var playingSourceUrl by remember { mutableStateOf<String?>(null) }
+    var playingAudioUri by remember { mutableStateOf<String?>(null) }
+    var playingAudioTitle by remember { mutableStateOf("") }
     var editingFile by remember { mutableStateOf<LibraryFile?>(null) }
     var historyRefresh by remember { mutableIntStateOf(0) }
     val downloadState = DownloadHub.state
@@ -278,7 +280,7 @@ fun VidGrabRoot(
 
     Scaffold(
         bottomBar = {
-            if (playingUri == null && editingFile == null) {
+            if (playingUri == null && playingAudioUri == null && editingFile == null) {
             NavigationBar {
                 NavigationBarItem(
                     selected = tab == 0,
@@ -317,6 +319,12 @@ fun VidGrabRoot(
                 sourceUrl = playingSourceUrl,
                 onBack = { playingUri = null }
             )
+        } else if (playingAudioUri != null) {
+            AudioPlayerScreen(
+                uriString = playingAudioUri!!,
+                title = playingAudioTitle,
+                onBack = { playingAudioUri = null }
+            )
         } else if (activeEditingFile != null) {
             EditorScreen(
                 fileUri = activeEditingFile.uri,
@@ -338,9 +346,14 @@ fun VidGrabRoot(
                 )
                 1 -> LibraryScreen(
                     onPlay = { file ->
-                        playingUri = file.uri
-                        playingTitle = file.name
-                        playingSourceUrl = null
+                        if (file.isAudio) {
+                            playingAudioUri = file.uri
+                            playingAudioTitle = file.name
+                        } else {
+                            playingUri = file.uri
+                            playingTitle = file.name
+                            playingSourceUrl = null
+                        }
                     },
                     onEdit = { file -> editingFile = file }
                 )
@@ -351,6 +364,10 @@ fun VidGrabRoot(
                         playingUri = uri
                         playingTitle = title
                         playingSourceUrl = source
+                    },
+                    onPlayAudio = { uri, title ->
+                        playingAudioUri = uri
+                        playingAudioTitle = title
                     }
                 )
                 else -> SettingsScreen(

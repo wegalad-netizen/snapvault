@@ -10,9 +10,11 @@ Jetpack Compose. Downloads are extracted on-device (no third-party server):
 - **TikTok** — page data extraction with the site's proof-of-work check solved
   client-side. No-watermark qualities from the page's bitrate list.
 
+Owner: **SEEKER OF TRUTH**
+
 ## Download APK
 
-**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v1.8.2.apk
+**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v1.9.0.apk
 
 The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in the file list above, and every build is published on the [Releases page](../../releases).
 
@@ -30,7 +32,8 @@ The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in th
 - Extract audio (M4A/WAV) and trim/export clips from Library; organize files into projects with notes and favorites
 - Practice extras: tap-to-seek waveform with visible loop region, saved voice presets (speed/pitch), audio-only mode, loop-this-line from subtitles, favorite takes with WAV export
 - **Voice-over studio:** record takes synced to the video position and export a mixed voice-over WAV (`Mix VO` on any take); **basic voice remover** (center-channel cancellation) exports a voice-reduced WAV from Library
-- **CapCut-style editor** (`Edit video` in Library): trim timeline with waveform, record voice-over onto the video at the playhead, add background music from your Library, balance original vs. voice volume, and export an edited MP4
+- **CapCut-style editor** (`Edit video` in Library): trim timeline with waveform + filmstrip thumbnails, record voice-over onto the video at the playhead, add background music from your Library, balance original vs. voice volume, rotate and speed up/slow down trimmed clips, and export an edited MP4
+- Simple **in-app audio player** for downloaded audio files (seek bar + ±10s skips)
 - Download progress with notifications, saved to `Movies/SnapVault`
 - **In-app auto-updater** — checks GitHub Releases on launch, downloads the
   new APK, and installs it from inside the app (Settings → Check for updates

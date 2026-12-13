@@ -1558,6 +1558,7 @@ struct SettingsView: View {
                     }
                 }
                 Section(header: Text("About downloads")) {
+                    Text("Owner: SEEKER OF TRUTH").fontWeight(.semibold)
                     Text("• No account needed — just paste a link.")
                     Text("• YouTube, TikTok and Facebook links are supported.")
                     Text("• Files are saved in the SnapVault folder and visible in the Files app.")

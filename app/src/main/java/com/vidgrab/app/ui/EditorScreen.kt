@@ -2,6 +2,7 @@ package com.vidgrab.app.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -15,7 +16,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +36,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -54,6 +58,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -104,6 +110,9 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var showMusicPicker by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var exportingStatus by remember { mutableStateOf<String?>(null) }
+    var filmFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    var rotationDegrees by remember { mutableIntStateOf(0) }
+    var clipSpeed by remember { mutableFloatStateOf(1f) }
 
     BackHandler { onBack() }
 
@@ -192,7 +201,9 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                     musicFile = musicFile,
                     musicOffsetMs = musicOffsetMs,
                     originalGain = origGain,
-                    voiceGain = voiceGain
+                    voiceGain = voiceGain,
+                    rotationDegrees = rotationDegrees,
+                    speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f
                 ) { msg -> exportingStatus = msg }
                 exportingStatus = null
                 context.showToast("Edited video saved to Movies/SnapVault")
@@ -237,6 +248,18 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                     }
                     if (dur > 0) {
                         withContext(Dispatchers.Main) { if (durationMs == 0L) durationMs = dur }
+                        val frames = mutableListOf<Bitmap>()
+                        val frameCount = 12
+                        for (i in 0 until frameCount) {
+                            val tUs = (dur.toDouble() * 1000.0 * (i + 0.5) / frameCount).toLong()
+                            val bmp = retriever.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            if (bmp != null) {
+                                frames.add(Bitmap.createScaledBitmap(bmp, 120, 120, true))
+                            }
+                        }
+                        if (frames.isNotEmpty()) {
+                            withContext(Dispatchers.Main) { filmFrames = frames }
+                        }
                     }
                 } finally {
                     retriever.release()
@@ -456,6 +479,29 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 }
             }
 
+            if (filmFrames.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    filmFrames.forEachIndexed { index, bmp ->
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "Frame ${index + 1}",
+                            modifier = Modifier
+                                .size(width = 84.dp, height = 56.dp)
+                                .clickable {
+                                    if (durationMs > 0) {
+                                        val target = (durationMs * (index + 0.5) / filmFrames.size).toLong()
+                                        positionMs = target
+                                        runCatching { holder.player?.seekTo(target.toInt()) }
+                                    }
+                                }
+                        )
+                    }
+                }
+            }
+
             Text("Trim", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text("Start: ${formatClock((trimStartSec * 1000).toLong())}", style = MaterialTheme.typography.bodySmall)
             Slider(
@@ -484,6 +530,41 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 valueRange = 0f..1f,
                 enabled = voiceTake != null
             )
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { rotationDegrees = (rotationDegrees + 90) % 360 }) {
+                    Text("Rotate: $rotationDegrees°")
+                }
+                Spacer(Modifier.size(8.dp))
+                TextButton(onClick = {
+                    trimStartSec = 0f
+                    trimEndSec = -1f
+                }) { Text("Reset trim") }
+            }
+
+            Text("Clip speed", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(0.5f, 1f, 1.5f, 2f).forEach { s ->
+                    val selected = kotlin.math.abs(clipSpeed - s) < 0.001f
+                    TextButton(
+                        onClick = { clipSpeed = s },
+                        enabled = voiceTake == null && musicFile == null
+                    ) {
+                        Text(
+                            if (s == 1f) "1x" else "${s}x",
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (voiceTake != null || musicFile != null) {
+                Text(
+                    "Speed applies to exports without voice/music added.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Text("Voice-over (CapCut-style)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(

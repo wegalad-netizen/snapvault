@@ -70,7 +70,8 @@ private fun StatRow(label: String, value: String) {
 fun HistoryScreen(
     db: DatabaseHelper,
     refreshTick: Int,
-    onPlayVideo: (uri: String, title: String, sourceUrl: String) -> Unit
+    onPlayVideo: (uri: String, title: String, sourceUrl: String) -> Unit,
+    onPlayAudio: (uri: String, title: String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -174,9 +175,9 @@ fun HistoryScreen(
                                         item.fileUri?.let { uri ->
                                             val isAudioOnly = item.formatLabel.contains("Audio only")
                                             TextButton(onClick = {
-                                                if (isAudioOnly) openDownloadedFile(context, uri)
+                                                if (isAudioOnly) onPlayAudio(uri, item.title)
                                                 else onPlayVideo(uri, item.title, item.sourceUrl)
-                                            }) { Text(if (isAudioOnly) "Open" else "Play") }
+                                            }) { Text("Play") }
                                         }
                                         TextButton(onClick = {
                                             clipboard.setText(AnnotatedString(item.sourceUrl))
@@ -399,6 +400,12 @@ fun SettingsScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("About downloads", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Owner: SEEKER OF TRUTH",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
                 Text("• No account needed — just paste a link.", style = MaterialTheme.typography.bodyMedium)
                 Text("• YouTube, TikTok and Facebook links are supported.", style = MaterialTheme.typography.bodyMedium)
                 Text("• Videos are saved to Movies/SnapVault, audio to Music/SnapVault.", style = MaterialTheme.typography.bodyMedium)
