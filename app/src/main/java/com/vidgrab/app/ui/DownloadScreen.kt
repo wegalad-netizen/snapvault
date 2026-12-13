@@ -40,7 +40,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.vidgrab.app.download.Downloader
+import com.vidgrab.app.download.DownloadHub
+import com.vidgrab.app.download.DownloadUiState
 import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
@@ -48,43 +49,13 @@ import com.vidgrab.app.data.formatDuration
 import com.vidgrab.app.data.formatSize
 import com.vidgrab.app.extractors.UrlUtils
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-class DownloadUiState {
-    var active by mutableStateOf(false)
-    var progress by mutableStateOf<Float?>(null)
-    var message by mutableStateOf("")
-    var title by mutableStateOf("")
-    var error by mutableStateOf<String?>(null)
-    var completedFileName by mutableStateOf<String?>(null)
-    var completedUri by mutableStateOf<String?>(null)
-    var job: Job? = null
-
-    fun begin(title: String) {
-        active = true
-        progress = null
-        message = "Starting download…"
-        this.title = title
-        error = null
-        completedFileName = null
-        completedUri = null
-    }
-
-    fun clearResult() {
-        error = null
-        completedFileName = null
-        completedUri = null
-    }
-}
 
 @Composable
 fun DownloadScreen(
     db: DatabaseHelper,
-    appScope: CoroutineScope,
     state: DownloadUiState,
     initialUrl: String?,
     onHistoryChanged: () -> Unit
@@ -219,7 +190,14 @@ fun DownloadScreen(
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Text(state.message, style = MaterialTheme.typography.bodySmall)
                         }
-                        OutlinedButton(onClick = { state.job?.cancel() }) { Text("Cancel download") }
+                        if (state.queuedCount > 0) {
+                            Text(
+                                "${state.queuedCount} more waiting in queue",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = { state.job?.cancel() }) { Text("Cancel current download") }
                     }
                     if (state.error != null) {
                         Text(state.error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
@@ -303,36 +281,13 @@ fun DownloadScreen(
             Button(
                 onClick = {
                     val fmt = selectedFormat ?: return@Button
-                    state.begin(current.title)
-                    val downloader = Downloader(context)
-                    state.job = appScope.launch {
-                        try {
-                            val item = downloader.download(current, fmt) { p, msg ->
-                                state.progress = p
-                                state.message = msg
-                            }
-                            withContext(Dispatchers.IO) { db.addHistory(item) }
-                            state.completedFileName = item.fileName
-                            state.completedUri = item.fileUri
-                            state.message = "Done"
-                            onHistoryChanged()
-                            withContext(Dispatchers.Main) {
-                                context.showToast("Download saved to Movies/SnapVault")
-                            }
-                        } catch (e: CancellationException) {
-                            state.error = "Download cancelled"
-                        } catch (e: Exception) {
-                            state.error = friendlyError(e)
-                        } finally {
-                            state.active = false
-                            state.progress = null
-                        }
-                    }
+                    DownloadHub.enqueue(context, current, fmt)
+                    context.showToast("Downloading in background — you can close the app")
                 },
-                enabled = !state.active && selectedFormat != null,
+                enabled = selectedFormat != null,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(if (state.active) "Downloading…" else "Download selected quality")
+                Text(if (state.active) "Add to download queue" else "Download selected quality")
             }
             Spacer(Modifier.height(8.dp))
         }

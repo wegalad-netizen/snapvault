@@ -19,12 +19,12 @@ import com.vidgrab.app.data.sanitizeFileName
 import com.vidgrab.app.network.Net
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.UUID
 import kotlin.coroutines.coroutineContext
 
@@ -85,12 +85,13 @@ class Downloader(private val context: Context) {
                 var lastError: Exception? = null
                 var downloadedUri: Uri? = null
                 for ((index, candidate) in candidates.withIndex()) {
+                    val workDir = File(context.cacheDir, "dl").apply { mkdirs() }
+                    val dest = File(workDir, "single_${UUID.randomUUID()}.part")
                     try {
-                        downloadedUri = downloadToMediaStore(
-                            candidate, format.headers, fileName, mime, format.kind == "Audio"
-                        ) { p, _ ->
+                        downloadRaw(candidate, format.headers, dest) { p, _ ->
                             onProgress(p, if (index == 0) "Downloading…" else "Downloading (mirror ${index + 1})…")
                         }
+                        downloadedUri = copyToMediaStore(dest, fileName, mime, format.kind == "Audio")
                         break
                     } catch (e: CancellationException) {
                         throw e
@@ -99,6 +100,8 @@ class Downloader(private val context: Context) {
                         if (index < candidates.lastIndex) {
                             onProgress(null, "Primary link failed, trying another mirror…")
                         }
+                    } finally {
+                        dest.delete()
                     }
                 }
                 downloadedUri ?: throw IOException(
@@ -120,31 +123,6 @@ class Downloader(private val context: Context) {
             throw e
         } catch (e: Exception) {
             notifyFailed(notifId, info.title, e.message ?: "Download failed")
-            throw e
-        }
-    }
-
-    private suspend fun downloadToMediaStore(
-        url: String,
-        headers: Map<String, String>,
-        fileName: String,
-        mime: String,
-        isAudio: Boolean,
-        onProgress: (Float?, Long) -> Unit
-    ): Uri {
-        val values = mediaStoreValues(fileName, mime, isAudio, pending = true)
-        val uri = insertMedia(values, isAudio)
-            ?: throw IOException("Could not create file in Movies/Music")
-        try {
-            val out = context.contentResolver.openOutputStream(uri)
-                ?: throw IOException("Could not open output stream")
-            out.use { stream ->
-                downloadRawTo(url, headers, stream, onProgress)
-            }
-            markPendingDone(uri)
-            return uri
-        } catch (e: Exception) {
-            runCatching { context.contentResolver.delete(uri, null, null) }
             throw e
         }
     }
@@ -202,6 +180,7 @@ class Downloader(private val context: Context) {
         runCatching { context.contentResolver.update(uri, values, null, null) }
     }
 
+    /** Downloads with up to 3 attempts, resuming from the partial file when the server supports Range. */
     private suspend fun downloadRaw(
         url: String,
         headers: Map<String, String>,
@@ -209,34 +188,57 @@ class Downloader(private val context: Context) {
         onProgress: (Float?, Long) -> Unit
     ) {
         dest.parentFile?.mkdirs()
-        dest.outputStream().use { out ->
-            downloadRawTo(url, headers, out, onProgress)
+        var attempt = 0
+        while (true) {
+            try {
+                val existing = if (dest.exists()) dest.length() else 0L
+                val reqHeaders = if (existing > 0) {
+                    headers + ("Range" to "bytes=$existing-")
+                } else {
+                    headers
+                }
+                attemptDownload(url, reqHeaders, dest, existing, onProgress)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                attempt++
+                if (attempt >= 3) throw e
+                onProgress(null, dest.length())
+                delay(1000L * attempt)
+            }
         }
     }
 
-    private suspend fun downloadRawTo(
+    private suspend fun attemptDownload(
         url: String,
         headers: Map<String, String>,
-        out: OutputStream,
+        dest: File,
+        existing: Long,
         onProgress: (Float?, Long) -> Unit
     ) {
         val request = Net.newRequest(url, headers).get().build()
         Net.execute(request).use { resp ->
+            if (resp.code == 416 && existing > 0) return
             if (!resp.isSuccessful) throw IOException(
                 "Download failed: HTTP ${resp.code} from ${resp.request.url.host}")
             val body = resp.body ?: throw IOException("Empty response body")
-            val total = body.contentLength().takeIf { it > 0 } ?: -1L
-            body.byteStream().use { input: InputStream ->
-                val buffer = ByteArray(64 * 1024)
-                var downloaded = 0L
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
-                    downloaded += read
-                    val fraction = if (total > 0) downloaded.toFloat() / total.toFloat() else null
-                    onProgress(fraction, downloaded)
+            val append = resp.code == 206 && existing > 0
+            val total = body.contentLength().takeIf { it > 0 }
+                ?.let { if (append) existing + it else it } ?: -1L
+            body.byteStream().use { input ->
+                FileOutputStream(dest, append).use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var downloaded = if (append) existing else 0L
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                        downloaded += read
+                        val fraction = if (total > 0) downloaded.toFloat() / total.toFloat() else null
+                        onProgress(fraction, downloaded)
+                    }
                 }
             }
         }

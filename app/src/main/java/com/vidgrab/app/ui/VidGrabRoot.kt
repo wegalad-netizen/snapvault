@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.vidgrab.app.CrashReporter
 import com.vidgrab.app.VidGrabApp
+import com.vidgrab.app.download.DownloadHub
 import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.update.Updater
 import kotlinx.coroutines.CancellationException
@@ -73,7 +75,7 @@ fun VidGrabRoot(
     val db = remember { DatabaseHelper(context) }
     var tab by remember { mutableStateOf(0) }
     var historyRefresh by remember { mutableIntStateOf(0) }
-    val downloadState = remember { DownloadUiState() }
+    val downloadState = DownloadHub.state
     val updateState = remember { UpdateUiState() }
     var crashReport by remember { mutableStateOf<String?>(null) }
     val clipboard = LocalClipboardManager.current
@@ -164,6 +166,7 @@ fun VidGrabRoot(
 
     // Silent update check once per launch.
     LaunchedEffect(Unit) {
+        DownloadHub.onFinished = { historyRefresh++ }
         checkForUpdates(manual = false)
         val report = withContext(Dispatchers.IO) { CrashReporter.readReport(context) }
         if (!report.isNullOrBlank()) crashReport = report
@@ -280,12 +283,18 @@ fun VidGrabRoot(
                 NavigationBarItem(
                     selected = tab == 1,
                     onClick = { tab = 1 },
-                    icon = { Icon(Icons.Filled.History, contentDescription = "History") },
-                    label = { Text("History") }
+                    icon = { Icon(Icons.Filled.VideoLibrary, contentDescription = "Library") },
+                    label = { Text("Library") }
                 )
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
+                    icon = { Icon(Icons.Filled.History, contentDescription = "History") },
+                    label = { Text("History") }
+                )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3 },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
                     label = { Text("Settings") }
                 )
@@ -300,12 +309,12 @@ fun VidGrabRoot(
             when (tab) {
                 0 -> DownloadScreen(
                     db = db,
-                    appScope = app.appScope,
                     state = downloadState,
                     initialUrl = incomingUrl,
                     onHistoryChanged = { historyRefresh++ }
                 )
-                1 -> HistoryScreen(db = db, refreshTick = historyRefresh)
+                1 -> LibraryScreen()
+                2 -> HistoryScreen(db = db, refreshTick = historyRefresh)
                 else -> SettingsScreen(
                     updateMessage = updateState.message,
                     checkingUpdate = updateState.checking,

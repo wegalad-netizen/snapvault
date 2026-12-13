@@ -10,6 +10,12 @@ Jetpack Compose. Downloads are extracted on-device (no third-party server):
 - **TikTok** — page data extraction with the site's proof-of-work check solved
   client-side. No-watermark qualities from the page's bitrate list.
 
+## Download APK
+
+**Latest release:** https://github.com/wegalad-netizen/vidgrab/releases/latest/download/SnapVault-v1.1.0.apk
+
+The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in the file list above, and every build is published on the [Releases page](../../releases).
+
 ## Features
 
 - Paste link (or use **Share** from the YouTube/TikTok/Facebook app)
