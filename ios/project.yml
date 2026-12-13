@@ -16,19 +16,13 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.snapvault.app
         GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: SnapVault/Info.plist
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         MARKETING_VERSION: "1.2.0"
         CURRENT_PROJECT_VERSION: "12"
     info:
-      properties:
-        CFBundleDisplayName: SnapVault
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
+      path: SnapVault/Info.plist
     scheme:
       testTargets: []
       gatherCoveredData: false
