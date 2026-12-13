@@ -8,18 +8,18 @@ android {
     namespace = "com.vidgrab.app"
     compileSdk = 34
 
-    val keystorePath = System.getenv("KEYSTORE_PATH")
-    val keyAlias = System.getenv("KEY_ALIAS")
-    val storePass = System.getenv("KEY_STORE_PASSWORD")
-    val keyPass = System.getenv("KEY_PASSWORD")
+    val envKeystorePath = System.getenv("KEYSTORE_PATH")
+    val envKeyAlias = System.getenv("KEY_ALIAS")
+    val envStorePass = System.getenv("KEY_STORE_PASSWORD")
+    val envKeyPass = System.getenv("KEY_PASSWORD")
 
     signingConfigs {
         create("release") {
-            if (!keystorePath.isNullOrBlank()) {
-                storeFile = file(keystorePath)
-                storePassword = storePass
-                keyAlias = keyAlias
-                keyPassword = keyPass
+            if (!envKeystorePath.isNullOrBlank()) {
+                storeFile = file(envKeystorePath)
+                storePassword = envStorePass
+                keyAlias = envKeyAlias
+                keyPassword = envKeyPass
             }
         }
     }
@@ -44,7 +44,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (!keystorePath.isNullOrBlank()) {
+            if (!envKeystorePath.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
