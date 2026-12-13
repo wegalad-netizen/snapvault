@@ -1,0 +1,286 @@
+package com.vidgrab.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.vidgrab.app.VidGrabApp
+import com.vidgrab.app.data.DatabaseHelper
+import com.vidgrab.app.data.SessionManager
+import com.vidgrab.app.update.Updater
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.io.File
+
+class UpdateUiState {
+    var checking by mutableStateOf(false)
+    var available by mutableStateOf<Updater.Release?>(null)
+    var showUpdateDialog by mutableStateOf(false)
+    var downloading by mutableStateOf(false)
+    var progress by mutableStateOf<Float?>(null)
+    var downloadedFile by mutableStateOf<File?>(null)
+    var showInstallDialog by mutableStateOf(false)
+    var message by mutableStateOf<String?>(null)
+    var job: Job? = null
+}
+
+@Composable
+fun VidGrabRoot(incomingUrl: String?) {
+    val context = LocalContext.current
+    val db = remember { DatabaseHelper(context) }
+    var currentUser by remember { mutableStateOf(SessionManager.getUser(context)) }
+    var tab by remember { mutableStateOf(0) }
+    var historyRefresh by remember { mutableIntStateOf(0) }
+    val downloadState = remember { DownloadUiState() }
+    val updateState = remember { UpdateUiState() }
+    val app = context.applicationContext as VidGrabApp
+    val appVersion = remember { Updater.localVersion(context) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean) {
+        if (updateState.checking) return
+        updateState.checking = true
+        if (manual) updateState.message = null
+        val launchingScope = app.appScope
+        launchingScope.launch {
+            try {
+                val release = Updater.checkLatest(context)
+                when {
+                    release == null -> {
+                        if (manual) updateState.message = "No releases found yet on GitHub."
+                    }
+                    Updater.isNewer(release.tagName, appVersion) -> {
+                        updateState.available = release
+                        updateState.showUpdateDialog = true
+                        updateState.message = "Version ${release.tagName} is available."
+                    }
+                    manual -> {
+                        updateState.message = "You're up to date (version $appVersion)."
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (manual) {
+                    updateState.message = "Couldn't check for updates: ${friendlyError(e)}"
+                }
+            } finally {
+                updateState.checking = false
+            }
+        }
+    }
+
+    fun startUpdateDownload() {
+        val release = updateState.available ?: return
+        updateState.showUpdateDialog = false
+        updateState.downloading = true
+        updateState.progress = null
+        val launchingScope = app.appScope
+        updateState.job = launchingScope.launch {
+            try {
+                val file = Updater.downloadApk(context, release) { p ->
+                    updateState.progress = p
+                }
+                updateState.downloadedFile = file
+                updateState.downloading = false
+                updateState.showInstallDialog = true
+                updateState.message = "Update ${release.tagName} downloaded."
+            } catch (e: CancellationException) {
+                updateState.downloading = false
+                updateState.message = "Update download cancelled."
+            } catch (e: Exception) {
+                updateState.downloading = false
+                updateState.message = "Update download failed: ${friendlyError(e)}"
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val file = updateState.downloadedFile ?: return
+        if (!Updater.canInstall(context)) {
+            context.showToast("Allow installs for VidGrab, then tap Install again")
+            Updater.install(context, file) // opens the permission screen
+            return
+        }
+        updateState.showInstallDialog = false
+        Updater.install(context, file)
+    }
+
+    // Silent update check once per launch (only when logged in).
+    LaunchedEffect(currentUser) {
+        if (currentUser != null) checkForUpdates(manual = false)
+    }
+
+    if (currentUser == null) {
+        AuthHost(db = db) { name -> currentUser = name }
+        return
+    }
+
+    if (updateState.showUpdateDialog && updateState.available != null) {
+        val release = updateState.available!!
+        AlertDialog(
+            onDismissRequest = { updateState.showUpdateDialog = false },
+            title = { Text("Update available") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text("VidGrab ${release.tagName} is available (you have $appVersion).")
+                    if (release.notes.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(release.notes)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { startUpdateDownload() }) { Text("Update now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { updateState.showUpdateDialog = false }) { Text("Later") }
+            }
+        )
+    }
+
+    if (updateState.downloading) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Downloading update…") },
+            text = {
+                Column {
+                    val p = updateState.progress
+                    if (p != null) {
+                        LinearProgressIndicator(progress = { p.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+                        Spacer(Modifier.height(8.dp))
+                        Text("${(p * 100).toInt()}% downloaded")
+                    } else {
+                        CircularProgressIndicator()
+                        Spacer(Modifier.height(8.dp))
+                        Text("Downloading the new APK…")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { updateState.job?.cancel() }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (updateState.showInstallDialog && updateState.downloadedFile != null) {
+        AlertDialog(
+            onDismissRequest = { updateState.showInstallDialog = false },
+            title = { Text("Install update") },
+            text = {
+                Text(
+                    if (Updater.canInstall(context)) {
+                        "The new version is downloaded. Tap Install to update VidGrab."
+                    } else {
+                        "Android needs your permission to install apps from VidGrab. Tap Install, allow it, then tap Install again."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = { installDownloadedUpdate() }) { Text("Install") }
+            },
+            dismissButton = {
+                TextButton(onClick = { updateState.showInstallDialog = false }) { Text("Later") }
+            }
+        )
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0 },
+                    icon = { Icon(painterResource(android.R.drawable.stat_sys_download), contentDescription = "Download") },
+                    label = { Text("Download") }
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    icon = { Icon(painterResource(android.R.drawable.ic_menu_recent_history), contentDescription = "History") },
+                    label = { Text("History") }
+                )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2 },
+                    icon = { Icon(painterResource(android.R.drawable.ic_menu_preferences), contentDescription = "Settings") },
+                    label = { Text("Settings") }
+                )
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            when (tab) {
+                0 -> DownloadScreen(
+                    db = db,
+                    username = currentUser!!,
+                    appScope = app.appScope,
+                    state = downloadState,
+                    initialUrl = incomingUrl,
+                    onHistoryChanged = { historyRefresh++ }
+                )
+                1 -> HistoryScreen(db = db, username = currentUser!!, refreshTick = historyRefresh)
+                else -> SettingsScreen(
+                    username = currentUser!!,
+                    updateMessage = updateState.message,
+                    checkingUpdate = updateState.checking,
+                    onCheckUpdate = { checkForUpdates(manual = true) },
+                    appVersion = appVersion,
+                    onLogout = {
+                        SessionManager.clear(context)
+                        currentUser = null
+                        tab = 0
+                    }
+                )
+            }
+        }
+    }
+}

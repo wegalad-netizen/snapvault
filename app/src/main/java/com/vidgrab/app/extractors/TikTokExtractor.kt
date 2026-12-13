@@ -1,0 +1,252 @@
+package com.vidgrab.app.extractors
+
+import android.util.Base64
+import com.vidgrab.app.data.FormatOption
+import com.vidgrab.app.data.Platform
+import com.vidgrab.app.data.VideoInfo
+import com.vidgrab.app.network.Net
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+
+object TikTokExtractor {
+
+    private val cookieStore = mutableMapOf<String, String>()
+
+    private fun cookieHeader(): String? {
+        if (cookieStore.isEmpty()) return null
+        return cookieStore.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun absorbCookies(res: okhttp3.Response) {
+        for (header in res.headers("Set-Cookie")) {
+            val pair = header.split(";")[0]
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                cookieStore[pair.substring(0, idx).trim()] = pair.substring(idx + 1).trim()
+            }
+        }
+    }
+
+    private data class Page(val finalUrl: String, val html: String)
+
+    private fun fetchOnce(url: String): Page {
+        val headers = mutableMapOf(
+            "User-Agent" to Net.DESKTOP_UA,
+            "Accept-Language" to "en-US,en;q=0.9",
+            "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+        )
+        cookieHeader()?.let { headers["Cookie"] = it }
+        val req = Net.newRequest(url, headers).get().build()
+        Net.execute(req).use { resp ->
+            absorbCookies(resp)
+            val body = resp.body?.string() ?: ""
+            if (!resp.isSuccessful) throw ExtractionException("TikTok returned HTTP ${resp.code}")
+            return Page(resp.request.url.toString(), body)
+        }
+    }
+
+    private fun attrClass(html: String, id: String): String? {
+        val idx = html.indexOf("id=\"$id\"")
+        if (idx < 0) return null
+        val window = html.substring(idx, minOf(html.length, idx + 600))
+        return Regex("class=\"([^\"]*)\"").find(window)?.groupValues?.get(1)
+    }
+
+    /** Solves TikTok's proof-of-work WAF challenge. Returns true if a challenge was present. */
+    private fun solveChallenge(html: String): Boolean {
+        val cs = attrClass(html, "cs") ?: return false
+        val wci = attrClass(html, "wci") ?: return false
+        val rci = attrClass(html, "rci")
+        val rs = attrClass(html, "rs")
+        val rsId = attrClass(html, "rs_id")
+
+        val data = JSONObject(String(Base64.decode(cs, Base64.DEFAULT), Charsets.UTF_8))
+        val v = data.optJSONObject("v") ?: return false
+        val prefix = Base64.decode(v.optString("a"), Base64.DEFAULT)
+        val expectedHex = Base64.decode(v.optString("c"), Base64.DEFAULT)
+            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        var found: Int? = null
+        for (i in 0..1_000_000) {
+            digest.reset()
+            digest.update(prefix)
+            val h = digest.digest(i.toString().toByteArray(Charsets.UTF_8))
+            val hex = h.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            if (hex == expectedHex) { found = i; break }
+        }
+        val answer = found ?: throw ExtractionException("TikTok verification challenge could not be solved")
+        data.put("d", Base64.encodeToString(answer.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
+        val cookieValue = Base64.encodeToString(data.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        cookieStore[wci] = cookieValue
+        if (!rci.isNullOrBlank() && !rs.isNullOrBlank()) cookieStore[rci] = rs
+        if (!rsId.isNullOrBlank()) cookieStore["waforigin_id"] = rsId
+        return true
+    }
+
+    private fun fetchPage(url: String): Page {
+        var page = fetchOnce(url)
+        if (page.html.contains("id=\"cs\"")) {
+            if (solveChallenge(page.html)) {
+                page = fetchOnce(url)
+            }
+        }
+        return page
+    }
+
+    fun extract(rawUrl: String): VideoInfo {
+        // Resolve short links (vm.tiktok.com / vt.tiktok.com) to the canonical URL.
+        var targetUrl = rawUrl
+        if (rawUrl.contains("vm.tiktok.com") || rawUrl.contains("vt.tiktok.com")) {
+            try {
+                targetUrl = fetchOnce(rawUrl).finalUrl
+            } catch (e: Exception) {
+                throw ExtractionException("Could not open that TikTok short link")
+            }
+        }
+        val fetchUrl = if (targetUrl.contains('?')) targetUrl else "$targetUrl?lang=en"
+        val page = fetchPage(fetchUrl)
+        val canonical = page.finalUrl.substringBefore('?')
+
+        val udMatch = Regex("""<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)</script>""")
+            .find(page.html)
+            ?: throw ExtractionException("TikTok did not return video data. The video may be private or removed.")
+        val root = JSONObject(udMatch.groupValues[1])
+        val scope = root.optJSONObject("__DEFAULT_SCOPE__")
+            ?: throw ExtractionException("TikTok did not return video data")
+        val detail = scope.optJSONObject("webapp.video-detail")
+        val status = detail?.optInt("statusCode", -1) ?: -1
+        val item = detail?.optJSONObject("itemInfo")?.optJSONObject("itemStruct")
+
+        if (item == null) {
+            throw ExtractionException(
+                when (status) {
+                    10204 -> "TikTok blocked this video for your network (IP blocked). Switch to mobile data or a VPN and try again."
+                    10216, 10222 -> "This TikTok post is private and needs an account that can view it."
+                    else -> "Video not available (status $status). It may be private, removed, or region-locked."
+                }
+            )
+        }
+
+        val video = item.optJSONObject("video")
+        val authorObj = item.optJSONObject("author")
+        val title = item.optString("desc").ifBlank { "TikTok video" }
+        val author = authorObj?.optString("uniqueId")?.takeIf { it.isNotBlank() }
+        val duration = video?.optLong("duration", 0L)?.takeIf { it > 0 }
+        val thumbnail = flexibleString(video?.opt("cover"))
+            ?: flexibleString(video?.opt("originCover"))
+
+        val dlHeaders = mapOf(
+            "User-Agent" to Net.DESKTOP_UA,
+            "Referer" to "https://www.tiktok.com/"
+        )
+        val formats = mutableListOf<FormatOption>()
+        val seenUrls = mutableSetOf<String>()
+
+        fun addFormat(f: FormatOption) {
+            val key = f.videoUrl ?: f.url
+            if (!key.isNullOrBlank() && seenUrls.add(key)) formats.add(f)
+        }
+
+        val bitrateInfo = video?.optJSONArray("bitrateInfo")
+        if (bitrateInfo != null) {
+            val entries = mutableListOf<Triple<Int, String, Pair<Int, Int>>>()
+            for (i in 0 until bitrateInfo.length()) {
+                val b = bitrateInfo.optJSONObject(i) ?: continue
+                val playAddr = b.optJSONObject("PlayAddr") ?: continue
+                val url = firstUrlList(playAddr) ?: playAddr.optString("src").takeIf { it.isNotBlank() }
+                if (url.isNullOrBlank()) continue
+                val w = playAddr.optInt("Width")
+                val h = playAddr.optInt("Height")
+                entries.add(Triple(b.optInt("Bitrate"), url, w to h))
+            }
+            entries.sortedByDescending { it.first }.forEach { (bitrate, url, wh) ->
+                val label = if (wh.second > 0) "${wh.second}p" else "HD"
+                val size = if (bitrate > 0 && duration != null) bitrate * duration / 8 else null
+                addFormat(
+                    FormatOption(
+                        id = "tt-br-${formats.size}",
+                        label = label,
+                        kind = "Video",
+                        container = "mp4",
+                        url = url,
+                        sizeBytes = size,
+                        headers = dlHeaders
+                    )
+                )
+            }
+        }
+
+        flexibleString(video?.opt("playAddr"))?.let { url ->
+            addFormat(
+                FormatOption(
+                    id = "tt-play",
+                    label = "Best quality",
+                    kind = "Video",
+                    container = "mp4",
+                    url = url,
+                    headers = dlHeaders
+                )
+            )
+        }
+
+        flexibleString(video?.opt("downloadAddr"))?.let { url ->
+            addFormat(
+                FormatOption(
+                    id = "tt-dl",
+                    label = "With watermark",
+                    kind = "Video",
+                    container = "mp4",
+                    url = url,
+                    headers = dlHeaders
+                )
+            )
+        }
+
+        val music = item.optJSONObject("music")
+        flexibleString(music?.opt("playUrl"))?.let { url ->
+            addFormat(
+                FormatOption(
+                    id = "tt-music",
+                    label = "Music / audio",
+                    kind = "Audio",
+                    container = "m4a",
+                    url = url,
+                    headers = dlHeaders
+                )
+            )
+        }
+
+        if (formats.isEmpty()) {
+            throw ExtractionException("No downloadable media found. The post may be classified or login-gated.")
+        }
+
+        return VideoInfo(
+            platform = Platform.TIKTOK,
+            title = title,
+            author = author,
+            durationSeconds = duration,
+            thumbnailUrl = thumbnail,
+            sourceUrl = canonical,
+            formats = formats
+        )
+    }
+
+    private fun flexibleString(value: Any?): String? {
+        return when (value) {
+            null -> null
+            is String -> value.takeIf { it.isNotBlank() }
+            is JSONObject -> firstUrlList(value)
+                ?: value.optString("url").takeIf { it.isNotBlank() }
+                ?: value.optString("src").takeIf { it.isNotBlank() }
+            else -> null
+        }
+    }
+
+    private fun firstUrlList(obj: JSONObject): String? {
+        val list = obj.optJSONArray("UrlList") ?: obj.optJSONArray("url_list") ?: return null
+        if (list.length() == 0) return null
+        return list.optString(0).takeIf { it.isNotBlank() }
+    }
+}

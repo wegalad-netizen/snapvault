@@ -1,0 +1,325 @@
+package com.vidgrab.app.download
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.media.MediaExtractor
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.vidgrab.app.VidGrabApp
+import com.vidgrab.app.data.FormatOption
+import com.vidgrab.app.data.HistoryItem
+import com.vidgrab.app.data.VideoInfo
+import com.vidgrab.app.data.sanitizeFileName
+import com.vidgrab.app.network.Net
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+import kotlin.coroutines.coroutineContext
+
+class Downloader(private val context: Context) {
+
+    fun cancelNotification(notificationId: Int) {
+        NotificationManagerCompat.from(context).cancel(notificationId)
+    }
+
+    /**
+     * Downloads [format] of [info] into Movies/VidGrab (or Music/VidGrab for audio).
+     * Combined YouTube formats are remuxed on-device. Returns the saved item.
+     */
+    suspend fun download(
+        info: VideoInfo,
+        format: FormatOption,
+        username: String,
+        onProgress: (Float?, String) -> Unit
+    ): HistoryItem = withContext(Dispatchers.IO) {
+        val notifId = (System.currentTimeMillis() and 0xFFFF).toInt() + 1000
+        val baseName = sanitizeFileName(info.title)
+        val extension = when {
+            format.kind == "Audio" -> if (format.container == "m4a") "m4a" else format.container
+            format.container == "webm" -> "webm"
+            else -> "mp4"
+        }
+        val fileName = "$baseName.$extension"
+        val mime = if (format.kind == "Audio") {
+            if (extension == "m4a") "audio/mp4" else "audio/*"
+        } else if (extension == "webm") "video/webm" else "video/mp4"
+
+        try {
+            val uri: Uri = if (format.isCombined) {
+                onProgress(null, "Downloading HD video track…")
+                val workDir = File(context.cacheDir, "dl").apply { mkdirs() }
+                val videoFile = File(workDir, "v_${UUID.randomUUID()}.mp4")
+                val audioFile = File(workDir, "a_${UUID.randomUUID()}.m4a")
+                val outFile = File(workDir, "o_${UUID.randomUUID()}.mp4")
+                try {
+                    downloadRaw(format.videoUrl!!, format.videoHeaders, videoFile) { p, _ ->
+                        onProgress(p?.times(0.85f), "Downloading video…")
+                    }
+                    downloadRaw(format.audioUrl!!, format.audioHeaders, audioFile) { p, _ ->
+                        onProgress(0.85f + (p ?: 0f) * 0.1f, "Downloading audio…")
+                    }
+                    onProgress(0.96f, "Merging HD video + audio…")
+                    remux(videoFile, audioFile, outFile)
+                    ensureActive()
+                    onProgress(0.99f, "Saving to gallery…")
+                    copyToMediaStore(outFile, fileName, mime, isAudio = false)
+                } finally {
+                    videoFile.delete()
+                    audioFile.delete()
+                    outFile.delete()
+                }
+            } else {
+                val url = format.url ?: throw IOException("Missing download URL")
+                downloadToMediaStore(url, format.headers, fileName, mime, format.kind == "Audio") { p, _ ->
+                    onProgress(p, "Downloading…")
+                }
+            }
+
+            notifyComplete(notifId, info.title, uri)
+            HistoryItem(
+                username = username,
+                platform = info.platform,
+                title = info.title,
+                sourceUrl = info.sourceUrl,
+                formatLabel = "${format.label} • ${format.kind}",
+                fileName = fileName,
+                fileUri = uri.toString(),
+                thumbnailUrl = info.thumbnailUrl
+            )
+        } catch (e: CancellationException) {
+            cancelNotification(notifId)
+            throw e
+        } catch (e: Exception) {
+            notifyFailed(notifId, info.title, e.message ?: "Download failed")
+            throw e
+        }
+    }
+
+    private suspend fun downloadToMediaStore(
+        url: String,
+        headers: Map<String, String>,
+        fileName: String,
+        mime: String,
+        isAudio: Boolean,
+        onProgress: (Float?, Long) -> Unit
+    ): Uri {
+        val values = mediaStoreValues(fileName, mime, isAudio, pending = true)
+        val uri = insertMedia(values, isAudio)
+            ?: throw IOException("Could not create file in Movies/Music")
+        try {
+            val out = context.contentResolver.openOutputStream(uri)
+                ?: throw IOException("Could not open output stream")
+            out.use { stream ->
+                downloadRawTo(url, headers, stream, onProgress)
+            }
+            markPendingDone(uri)
+            return uri
+        } catch (e: Exception) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    private suspend fun copyToMediaStore(
+        file: File,
+        fileName: String,
+        mime: String,
+        isAudio: Boolean
+    ): Uri {
+        val uri = insertMedia(mediaStoreValues(fileName, mime, isAudio, pending = true), isAudio)
+            ?: throw IOException("Could not create file in Movies/Music")
+        try {
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { input -> input.copyTo(out) }
+            } ?: throw IOException("Could not open output stream")
+            markPendingDone(uri)
+            return uri
+        } catch (e: Exception) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    private fun mediaStoreValues(fileName: String, mime: String, isAudio: Boolean, pending: Boolean): ContentValues {
+        val relativePath = if (isAudio) {
+            "${Environment.DIRECTORY_MUSIC}/VidGrab"
+        } else {
+            "${Environment.DIRECTORY_MOVIES}/VidGrab"
+        }
+        return ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            if (pending && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+    }
+
+    private fun insertMedia(values: ContentValues, isAudio: Boolean = false): Uri? {
+        val collection = if (isAudio) {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        }
+        return context.contentResolver.insert(collection, values)
+    }
+
+    private fun markPendingDone(uri: Uri) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.IS_PENDING, 0)
+        }
+        runCatching { context.contentResolver.update(uri, values, null, null) }
+    }
+
+    private suspend fun downloadRaw(
+        url: String,
+        headers: Map<String, String>,
+        dest: File,
+        onProgress: (Float?, Long) -> Unit
+    ) {
+        dest.parentFile?.mkdirs()
+        dest.outputStream().use { out ->
+            downloadRawTo(url, headers, out, onProgress)
+        }
+    }
+
+    private suspend fun downloadRawTo(
+        url: String,
+        headers: Map<String, String>,
+        out: OutputStream,
+        onProgress: (Float?, Long) -> Unit
+    ) {
+        val request = Net.newRequest(url, headers).get().build()
+        Net.execute(request).use { resp ->
+            if (!resp.isSuccessful) throw IOException("Download failed: HTTP ${resp.code}")
+            val body = resp.body ?: throw IOException("Empty response body")
+            val total = body.contentLength().takeIf { it > 0 } ?: -1L
+            body.byteStream().use { input: InputStream ->
+                val buffer = ByteArray(64 * 1024)
+                var downloaded = 0L
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                    downloaded += read
+                    val fraction = if (total > 0) downloaded.toFloat() / total.toFloat() else null
+                    onProgress(fraction, downloaded)
+                }
+            }
+        }
+    }
+
+    private fun remux(videoFile: File, audioFile: File, outFile: File) {
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            videoExtractor.setDataSource(videoFile.absolutePath)
+            audioExtractor.setDataSource(audioFile.absolutePath)
+
+            val videoTrack = findTrack(videoExtractor, expectVideo = true)
+            val audioTrack = findTrack(audioExtractor, expectVideo = false)
+            if (videoTrack < 0) throw IOException("No video track in downloaded file")
+
+            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outVideoTrack = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
+            var outAudioTrack = -1
+            if (audioTrack >= 0) {
+                outAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(audioTrack))
+            }
+            muxer.start()
+
+            copyTrack(videoExtractor, videoTrack, muxer, outVideoTrack)
+            if (audioTrack >= 0 && outAudioTrack >= 0) {
+                copyTrack(audioExtractor, audioTrack, muxer, outAudioTrack)
+            }
+            muxer.stop()
+        } finally {
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
+            runCatching { muxer?.release() }
+        }
+    }
+
+    private fun findTrack(extractor: MediaExtractor, expectVideo: Boolean): Int {
+        for (i in 0 until extractor.trackCount) {
+            val mime = extractor.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME) ?: continue
+            val isVideo = mime.startsWith("video/")
+            val isAudio = mime.startsWith("audio/")
+            if ((expectVideo && isVideo) || (!expectVideo && isAudio)) return i
+        }
+        return -1
+    }
+
+    private fun copyTrack(
+        extractor: MediaExtractor,
+        track: Int,
+        muxer: MediaMuxer,
+        outTrack: Int
+    ) {
+        extractor.selectTrack(track)
+        val buffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+        val info = android.media.MediaCodec.BufferInfo()
+        while (true) {
+            val size = extractor.readSampleData(buffer, 0)
+            if (size < 0) break
+            info.offset = 0
+            info.size = size
+            info.presentationTimeUs = extractor.sampleTime.coerceAtLeast(0)
+            info.flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME
+            } else 0
+            runCatching { muxer.writeSampleData(outTrack, buffer, info) }
+            extractor.advance()
+        }
+        extractor.unselectTrack(track)
+    }
+
+    private fun notifyComplete(notificationId: Int, title: String, uri: Uri) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, context.contentResolver.getType(uri) ?: "video/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val pi = android.app.PendingIntent.getActivity(
+            context, notificationId, intent,
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, VidGrabApp.CHANNEL_DOWNLOADS)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Download complete")
+            .setContentText(title)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notif)
+        }
+    }
+
+    private fun notifyFailed(notificationId: Int, title: String, reason: String) {
+        val notif = NotificationCompat.Builder(context, VidGrabApp.CHANNEL_DOWNLOADS)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Download failed")
+            .setContentText("$title — $reason")
+            .setAutoCancel(true)
+            .build()
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationId, notif)
+        }
+    }
+}
