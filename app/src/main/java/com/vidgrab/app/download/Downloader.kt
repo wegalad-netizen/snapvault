@@ -81,9 +81,28 @@ class Downloader(private val context: Context) {
                 }
             } else {
                 val url = format.url ?: throw IOException("Missing download URL")
-                downloadToMediaStore(url, format.headers, fileName, mime, format.kind == "Audio") { p, _ ->
-                    onProgress(p, "Downloading…")
+                val candidates = (listOf(url) + format.fallbackUrls).distinct()
+                var lastError: Exception? = null
+                var downloadedUri: Uri? = null
+                for ((index, candidate) in candidates.withIndex()) {
+                    try {
+                        downloadedUri = downloadToMediaStore(
+                            candidate, format.headers, fileName, mime, format.kind == "Audio"
+                        ) { p, _ ->
+                            onProgress(p, if (index == 0) "Downloading…" else "Downloading (mirror ${index + 1})…")
+                        }
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e
+                        if (index < candidates.lastIndex) {
+                            onProgress(null, "Primary link failed, trying another mirror…")
+                        }
+                    }
                 }
+                downloadedUri ?: throw IOException(
+                    "All download links failed. Last error: ${lastError?.message ?: "unknown"}")
             }
 
             notifyComplete(notifId, info.title, uri)
@@ -203,7 +222,8 @@ class Downloader(private val context: Context) {
     ) {
         val request = Net.newRequest(url, headers).get().build()
         Net.execute(request).use { resp ->
-            if (!resp.isSuccessful) throw IOException("Download failed: HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IOException(
+                "Download failed: HTTP ${resp.code} from ${resp.request.url.host}")
             val body = resp.body ?: throw IOException("Empty response body")
             val total = body.contentLength().takeIf { it > 0 } ?: -1L
             body.byteStream().use { input: InputStream ->

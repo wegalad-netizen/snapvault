@@ -26,6 +26,9 @@ object FacebookExtractor {
         metaContent(html, "og:url")?.let { og ->
             findVideoId(decodeHtmlEntities(og))?.let { return it }
         }
+        Regex("""<link[^>]*rel="canonical"[^>]*href="([^"]+)"""").find(html)?.let { m ->
+            findVideoId(decodeHtmlEntities(m.groupValues[1]))?.let { return it }
+        }
         val patterns = listOf(
             Regex("""(?:/videos/|/reel/)(\d{8,})"""),
             Regex("""watch/\?v=(\d{8,})"""),
@@ -48,19 +51,28 @@ object FacebookExtractor {
         var videoId = findVideoId(urlOnly)
 
         // Short/share links (fb.watch/..., facebook.com/share/v/..., /share/r/...)
-        // contain no numeric ID — resolve them by following redirects, then
-        // fall back to searching the returned page for the canonical video URL.
+        // contain no numeric ID — resolve them by following redirects and
+        // searching the returned page for the canonical video URL. Facebook
+        // serves logged-out browsers a login wall, but its crawler gets a
+        // preview page whose og:url/canonical points at the real video, so
+        // try the crawler agent first, then desktop/mobile browsers.
         if (videoId == null) {
-            try {
-                val (finalUrl, body) = Net.getText(urlOnly, headers)
-                videoId = findVideoId(finalUrl) ?: findVideoIdInHtml(body)
-            } catch (e: Exception) { /* fall through to last-resort fetch below */ }
-        }
-        if (videoId == null) {
-            try {
-                val (_, body) = Net.getText(urlOnly, headers)
-                videoId = findVideoIdInHtml(body)
-            } catch (e: Exception) { /* handled by the error below */ }
+            val userAgents = listOf(
+                "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+                Net.DESKTOP_UA,
+                Net.BROWSER_UA
+            )
+            for (ua in userAgents) {
+                try {
+                    val uaHeaders = mapOf(
+                        "User-Agent" to ua,
+                        "Accept-Language" to "en-US,en;q=0.9"
+                    )
+                    val (finalUrl, body) = Net.getText(urlOnly, uaHeaders)
+                    videoId = findVideoId(finalUrl) ?: findVideoIdInHtml(body)
+                    if (videoId != null) break
+                } catch (e: Exception) { /* try the next agent */ }
+            }
         }
 
         val resolvedId = videoId

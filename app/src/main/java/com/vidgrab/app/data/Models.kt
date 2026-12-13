@@ -19,7 +19,9 @@ data class FormatOption(
     val sizeBytes: Long? = null,
     val headers: Map<String, String> = emptyMap(),
     val videoHeaders: Map<String, String> = emptyMap(),
-    val audioHeaders: Map<String, String> = emptyMap()
+    val audioHeaders: Map<String, String> = emptyMap(),
+    /** Extra mirror URLs to try if the primary one fails (e.g. TikTok CDN mirrors). */
+    val fallbackUrls: List<String> = emptyList()
 ) {
     val isCombined: Boolean get() = videoUrl != null && audioUrl != null
 }

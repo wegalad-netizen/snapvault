@@ -139,7 +139,8 @@ object TikTokExtractor {
 
         val dlHeaders = mapOf(
             "User-Agent" to Net.DESKTOP_UA,
-            "Referer" to "https://www.tiktok.com/"
+            "Referer" to canonical,
+            "Accept" to "*/*"
         )
         val formats = mutableListOf<FormatOption>()
         val seenUrls = mutableSetOf<String>()
@@ -151,17 +152,18 @@ object TikTokExtractor {
 
         val bitrateInfo = video?.optJSONArray("bitrateInfo")
         if (bitrateInfo != null) {
-            val entries = mutableListOf<Triple<Int, String, Pair<Int, Int>>>()
+            val entries = mutableListOf<Triple<Int, List<String>, Pair<Int, Int>>>()
             for (i in 0 until bitrateInfo.length()) {
                 val b = bitrateInfo.optJSONObject(i) ?: continue
                 val playAddr = b.optJSONObject("PlayAddr") ?: continue
-                val url = firstUrlList(playAddr) ?: playAddr.optString("src").takeIf { it.isNotBlank() }
-                if (url.isNullOrBlank()) continue
+                val urls = sortedUrlList(playAddr)
+                    .ifEmpty { listOfNotNull(playAddr.optString("src").takeIf { it.isNotBlank() }) }
+                if (urls.isEmpty()) continue
                 val w = playAddr.optInt("Width")
                 val h = playAddr.optInt("Height")
-                entries.add(Triple(b.optInt("Bitrate"), url, w to h))
+                entries.add(Triple(b.optInt("Bitrate"), urls, w to h))
             }
-            entries.sortedByDescending { it.first }.forEach { (bitrate, url, wh) ->
+            entries.sortedByDescending { it.first }.forEach { (bitrate, urls, wh) ->
                 val label = if (wh.second > 0) "${wh.second}p" else "HD"
                 val size = if (bitrate > 0 && duration != null) bitrate * duration / 8 else null
                 addFormat(
@@ -170,9 +172,10 @@ object TikTokExtractor {
                         label = label,
                         kind = "Video",
                         container = "mp4",
-                        url = url,
+                        url = urls.first(),
                         sizeBytes = size,
-                        headers = dlHeaders
+                        headers = dlHeaders,
+                        fallbackUrls = urls.drop(1)
                     )
                 )
             }
@@ -244,9 +247,17 @@ object TikTokExtractor {
         }
     }
 
-    private fun firstUrlList(obj: JSONObject): String? {
-        val list = obj.optJSONArray("UrlList") ?: obj.optJSONArray("url_list") ?: return null
-        if (list.length() == 0) return null
-        return list.optString(0).takeIf { it.isNotBlank() }
+    private fun firstUrlList(obj: JSONObject): String? =
+        sortedUrlList(obj).firstOrNull()
+
+    /** All mirror URLs from a UrlList, HTTPS first (cleartext HTTP mirrors often fail). */
+    private fun sortedUrlList(obj: JSONObject): List<String> {
+        val list = obj.optJSONArray("UrlList") ?: obj.optJSONArray("url_list") ?: return emptyList()
+        val urls = mutableListOf<String>()
+        for (i in 0 until list.length()) {
+            val u = list.optString(i)
+            if (u.isNotBlank() && u !in urls) urls.add(u)
+        }
+        return urls.sortedByDescending { it.startsWith("https://") }
     }
 }
