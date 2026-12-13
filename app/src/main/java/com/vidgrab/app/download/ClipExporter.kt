@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import com.vidgrab.app.data.sanitizeFileName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -160,6 +161,215 @@ object ClipExporter {
                 input.delete()
             }
         }
+
+    /** Mixes a recorded voice-over take onto the source video's audio (aligned by [startOffsetMs]) and saves WAV. */
+    suspend fun mixVoiceOver(
+        context: Context,
+        sourceUri: Uri,
+        takeFile: File,
+        startOffsetMs: Long,
+        baseName: String,
+        onProgress: (String) -> Unit = {}
+    ): Uri = withContext(Dispatchers.IO) {
+        val input = copyToTemp(context, sourceUri)
+        val tmpOut = File(context.cacheDir, "voiceover_${UUID.randomUUID()}.wav")
+        try {
+            onProgress("Decoding audio tracks…")
+            val (vSamples, vRate, vCh) = decodeToShorts(input, 0, Long.MAX_VALUE)
+            val (tSamples, tRate, tCh) = decodeToShorts(takeFile, 0, Long.MAX_VALUE)
+            if (vCh < 1 || tCh < 1) throw IOException("Could not decode audio tracks")
+            val vFrames = vSamples.size / vCh
+            val tFrames = tSamples.size / tCh
+            val offsetFrames = ((startOffsetMs.coerceAtLeast(0) / 1000.0) * vRate).toLong()
+            val takeFramesDst = if (tRate > 0) ((tFrames.toDouble() * vRate / tRate).toLong()) else 0L
+            val totalFrames = maxOf(vFrames.toLong(), offsetFrames + takeFramesDst)
+            if (totalFrames * vCh > 80_000_000L) throw IOException("File too long for voice-over mix")
+            val out = ShortArray((totalFrames * vCh).toInt())
+            System.arraycopy(vSamples, 0, out, 0, minOf(vSamples.size, out.size))
+
+            fun sampleAt(samples: ShortArray, channels: Int, frame: Int, ch: Int): Int {
+                if (samples.isEmpty() || channels < 1) return 0
+                val maxFrame = (samples.size / channels - 1).coerceAtLeast(0)
+                val f = frame.coerceIn(0, maxFrame)
+                val srcCh = if (channels == 1) 0 else minOf(ch, channels - 1)
+                return samples[f * channels + srcCh].toInt()
+            }
+
+            onProgress("Mixing voice-over…")
+            for (dstFrame in 0 until takeFramesDst) {
+                val srcPos = dstFrame.toDouble() * tRate / vRate
+                val src0 = kotlin.math.floor(srcPos).toInt()
+                val frac = (srcPos - src0).toFloat()
+                val src1 = minOf(src0 + 1, maxOf(tFrames - 1, 0))
+                val outFrame = offsetFrames + dstFrame
+                for (ch in 0 until vCh) {
+                    val s0 = sampleAt(tSamples, tCh, src0, ch)
+                    val s1 = sampleAt(tSamples, tCh, src1, ch)
+                    val mixed = s0 + ((s1 - s0) * frac).toInt()
+                    val idx = (outFrame * vCh + ch).toInt()
+                    if (idx in out.indices) {
+                        val sum = out[idx].toInt() + mixed
+                        out[idx] = sum.coerceIn(-32768, 32767).toShort()
+                    }
+                }
+            }
+            writeWavFromShorts(tmpOut, out, vRate, vCh)
+            saveToMediaStore(
+                context, tmpOut,
+                sanitizeFileName(baseName) + " (voiceover).wav",
+                "audio/wav", isAudio = true
+            )
+        } finally {
+            input.delete()
+            tmpOut.delete()
+        }
+    }
+
+    /** Basic voice remover: cancels the center (voice) channel of stereo audio. Works best on music/songs. */
+    suspend fun removeVoice(
+        context: Context,
+        sourceUri: Uri,
+        baseName: String,
+        startMs: Long = 0,
+        endMs: Long = Long.MAX_VALUE,
+        onProgress: (String) -> Unit = {}
+    ): Uri = withContext(Dispatchers.IO) {
+        val input = copyToTemp(context, sourceUri)
+        val tmpOut = File(context.cacheDir, "novoice_${UUID.randomUUID()}.wav")
+        try {
+            onProgress("Removing voice (basic)…")
+            val (samples, rate, channels) = decodeToShorts(input, startMs, endMs)
+            if (channels < 2) {
+                throw IOException("Voice remover needs a stereo track — this file is mono")
+            }
+            val out = ShortArray(samples.size)
+            var i = 0
+            while (i + 1 < samples.size) {
+                val diff = (((samples[i].toInt() - samples[i + 1].toInt()) / 2) * 0.9).toInt()
+                    .coerceIn(-32768, 32767).toShort()
+                out[i] = diff
+                out[i + 1] = diff
+                i += 2
+            }
+            writeWavFromShorts(tmpOut, out, rate, channels)
+            saveToMediaStore(
+                context, tmpOut,
+                sanitizeFileName(baseName) + " (voice removed).wav",
+                "audio/wav", isAudio = true
+            )
+        } finally {
+            input.delete()
+            tmpOut.delete()
+        }
+    }
+
+    private fun decodeToShorts(input: File, startMs: Long, endMs: Long): Triple<ShortArray, Int, Int> {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        try {
+            extractor.setDataSource(input.absolutePath)
+            val audioIndex = findTrack(extractor, wantVideo = false)
+            if (audioIndex < 0) throw IOException("No audio track in that file")
+            val format = extractor.getTrackFormat(audioIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: throw IOException("Unknown audio format")
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+            } else 2
+            extractor.selectTrack(audioIndex)
+            decoder = MediaCodec.createDecoderByType(mime)
+            decoder.configure(format, null, null, 0)
+            decoder.start()
+            val startUs = startMs * 1000
+            val endUs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else endMs * 1000
+            val baos = ByteArrayOutputStream()
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inIndex = decoder.dequeueInputBuffer(10_000)
+                    if (inIndex >= 0) {
+                        val inBuffer = decoder.getInputBuffer(inIndex)!!
+                        val size = extractor.readSampleData(inBuffer, 0)
+                        val timeUs = extractor.sampleTime
+                        when {
+                            size < 0 -> {
+                                decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            }
+                            timeUs >= endUs -> {
+                                decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            }
+                            timeUs < startUs -> {
+                                extractor.advance()
+                                decoder.queueInputBuffer(inIndex, 0, 0, timeUs, 0)
+                            }
+                            else -> {
+                                decoder.queueInputBuffer(inIndex, 0, size, timeUs - startUs, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                }
+                val outIndex = decoder.dequeueOutputBuffer(info, 10_000)
+                when (outIndex) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val outFormat = decoder.outputFormat
+                        if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            sampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        }
+                        if (outFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            channels = outFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        }
+                        if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                        }
+                    }
+                    else -> if (outIndex >= 0) {
+                        val outBuffer = decoder.getOutputBuffer(outIndex)!!
+                        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                            outBuffer.position(info.offset)
+                            val bytes = ByteArray(info.size)
+                            outBuffer.get(bytes)
+                            baos.write(convertToPcm16(bytes, pcmEncoding))
+                        }
+                        decoder.releaseOutputBuffer(outIndex, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                    }
+                }
+            }
+            decoder.stop()
+            val bytes = baos.toByteArray()
+            val shorts = ShortArray(bytes.size / 2)
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
+            return Triple(shorts, sampleRate, channels)
+        } finally {
+            runCatching { decoder?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun writeWavFromShorts(file: File, shorts: ShortArray, sampleRate: Int, channels: Int) {
+        FileOutputStream(file).use { out ->
+            writeWavHeader(out, sampleRate, channels, shorts.size * 2L)
+            val buffer = ByteBuffer.allocate(8192).order(ByteOrder.LITTLE_ENDIAN)
+            for (s in shorts) {
+                buffer.putShort(s)
+                if (!buffer.hasRemaining()) {
+                    buffer.flip()
+                    out.write(buffer.array(), 0, buffer.limit())
+                    buffer.clear()
+                }
+            }
+            buffer.flip()
+            if (buffer.hasRemaining()) {
+                out.write(buffer.array(), 0, buffer.limit())
+            }
+        }
+    }
 
     private fun copyToTemp(context: Context, uri: Uri): File {
         val input = context.contentResolver.openInputStream(uri)

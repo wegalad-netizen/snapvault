@@ -102,6 +102,7 @@ private class PlayerHolder {
     var recorder: MediaRecorder? = null
     var recordingFile: File? = null
     var surfaceTexture: SurfaceTexture? = null
+    var recordingStartOffsetMs: Long = 0L
 }
 
 fun formatClock(ms: Long): String {
@@ -193,6 +194,8 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
             } else {
                 @Suppress("DEPRECATION") MediaRecorder()
             }
+            holder.recordingStartOffsetMs =
+                runCatching { holder.player?.currentPosition?.toLong() ?: 0L }.getOrDefault(0L)
             val dir = File(context.cacheDir, "takes").apply { mkdirs() }
             val out = File(dir, "take_${System.currentTimeMillis()}.m4a")
             recorder.apply {
@@ -223,7 +226,10 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
         val file = holder.recordingFile
         holder.recordingFile = null
         if (file != null && file.exists() && file.length() > 0) {
-            val meta = TakeMeta(file.absolutePath, "Take ${takes.size + 1}", System.currentTimeMillis())
+            val meta = TakeMeta(
+                file.absolutePath, "Take ${takes.size + 1}", System.currentTimeMillis(),
+                startOffsetMs = holder.recordingStartOffsetMs
+            )
             takes = TakeStore.add(context, uriString, meta)
             context.showToast("Take saved")
         }
@@ -728,6 +734,19 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                             tint = if (take.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    TextButton(onClick = {
+                        scope.launch {
+                            try {
+                                ClipExporter.mixVoiceOver(
+                                    context, Uri.parse(uriString), File(take.path),
+                                    take.startOffsetMs, take.name
+                                )
+                                context.showToast("Voice-over WAV saved to Music/SnapVault")
+                            } catch (e: Exception) {
+                                context.showToast("Voice-over mix failed: ${e.message ?: "error"}")
+                            }
+                        }
+                    }) { Text("Mix VO") }
                     TextButton(onClick = {
                         scope.launch {
                             try {

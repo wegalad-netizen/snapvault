@@ -42,7 +42,13 @@ object BookmarkStore {
     }
 }
 
-data class TakeMeta(val path: String, val name: String, val createdAt: Long, val favorite: Boolean = false)
+data class TakeMeta(
+    val path: String,
+    val name: String,
+    val createdAt: Long,
+    val favorite: Boolean = false,
+    val startOffsetMs: Long = 0L
+)
 
 object TakeStore {
     private const val PREFS = "practice_takes"
@@ -55,7 +61,7 @@ object TakeStore {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                result.add(TakeMeta(o.optString("path"), o.optString("name"), o.optLong("created"), o.optBoolean("favorite", false)))
+                result.add(TakeMeta(o.optString("path"), o.optString("name"), o.optLong("created"), o.optBoolean("favorite", false), o.optLong("startOffsetMs", 0L)))
             }
         }
         return result.filter { File(it.path).exists() }
@@ -64,7 +70,7 @@ object TakeStore {
     fun save(context: Context, fileUri: String, takes: List<TakeMeta>) {
         val arr = JSONArray()
         for (t in takes) {
-            arr.put(JSONObject().put("path", t.path).put("name", t.name).put("created", t.createdAt).put("favorite", t.favorite))
+            arr.put(JSONObject().put("path", t.path).put("name", t.name).put("created", t.createdAt).put("favorite", t.favorite).put("startOffsetMs", t.startOffsetMs))
         }
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(practiceKey(fileUri), arr.toString()).apply()

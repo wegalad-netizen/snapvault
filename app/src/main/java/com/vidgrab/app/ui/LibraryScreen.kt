@@ -155,6 +155,7 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                 val base = file.name.substringBeforeLast('.')
                 val sourceUri = Uri.parse(file.uri)
                 when (mode) {
+                    "Voice remover" -> ClipExporter.removeVoice(context, sourceUri, base, startMs, endMs) { msg -> exportingStatus = msg }
                     "Audio (WAV)" -> ClipExporter.extractAudio(context, sourceUri, base, wav = true, startMs = startMs, endMs = endMs) { msg -> exportingStatus = msg }
                     "Audio (M4A)" -> ClipExporter.extractAudio(context, sourceUri, base, wav = false, startMs = startMs, endMs = endMs) { msg -> exportingStatus = msg }
                     else -> ClipExporter.trimVideo(context, sourceUri, base, startMs, endMs) { msg -> exportingStatus = msg }
@@ -530,6 +531,13 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                                                     onClick = {
                                                         menuOpen = false
                                                         startExport(file, "Audio (WAV)", 0, Long.MAX_VALUE)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Remove voice (basic)…") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        startExport(file, "Voice remover", 0, Long.MAX_VALUE)
                                                     }
                                                 )
                                                 DropdownMenuItem(

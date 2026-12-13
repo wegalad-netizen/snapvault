@@ -12,7 +12,7 @@ Jetpack Compose. Downloads are extracted on-device (no third-party server):
 
 ## Download APK
 
-**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v1.7.0.apk
+**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v1.7.1.apk
 
 The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in the file list above, and every build is published on the [Releases page](../../releases).
 
@@ -29,6 +29,7 @@ The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in th
 - **Voice-actor Practice Mode:** A-B line looping, speed/pitch rehearsal controls, timestamp bookmarks, tap-a-subtitle-line seeking, and record-your-take with A/B comparison
 - Extract audio (M4A/WAV) and trim/export clips from Library; organize files into projects with notes and favorites
 - Practice extras: tap-to-seek waveform with visible loop region, saved voice presets (speed/pitch), audio-only mode, loop-this-line from subtitles, favorite takes with WAV export
+- **Voice-over studio:** record takes synced to the video position and export a mixed voice-over WAV (`Mix VO` on any take); **basic voice remover** (center-channel cancellation) exports a voice-reduced WAV from Library
 - Download progress with notifications, saved to `Movies/SnapVault`
 - **In-app auto-updater** — checks GitHub Releases on launch, downloads the
   new APK, and installs it from inside the app (Settings → Check for updates
