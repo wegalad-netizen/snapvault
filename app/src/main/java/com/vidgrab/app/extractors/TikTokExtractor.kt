@@ -160,6 +160,7 @@ object TikTokExtractor {
         val musicUrl = flexibleString(musicObject?.opt("playUrl"))
         // Standard muxed stream (with sound) — fallback if merging HEVC fails on-device.
         val playAddrUrl = flexibleString(video?.opt("playAddr"))
+        val downloadAddrUrl = flexibleString(video?.opt("downloadAddr"))
 
         // Some TikTok bitrate streams are HEVC video-only (silent on their own);
         // detect them so they can be merged with the sound track instead.
@@ -174,6 +175,8 @@ object TikTokExtractor {
             }
             return haystacks.any { it.contains("hevc") || it.contains("h265") || it.contains("bytevc") }
         }
+
+        val muxedFallbacks = linkedSetOf<String>()
 
         val bitrateInfo = video?.optJSONArray("bitrateInfo")
         if (bitrateInfo != null) {
@@ -194,6 +197,14 @@ object TikTokExtractor {
                     )
                 )
             }
+            // Muxed (with-sound) fallbacks, best first: non-HEVC bitrate streams,
+            // then the standard play/download addresses.
+            for (e in entries.sortedByDescending { it.bitrate }) {
+                if (!e.hevc) muxedFallbacks.add(e.urls.first())
+            }
+            playAddrUrl?.takeIf { !isHevcVideoOnly(it) }?.let { muxedFallbacks.add(it) }
+            downloadAddrUrl?.takeIf { !isHevcVideoOnly(it) }?.let { muxedFallbacks.add(it) }
+
             entries.sortedByDescending { it.bitrate }.forEach { entry ->
                 val baseLabel = if (entry.height > 0) "${entry.height}p" else "HD"
                 val size = if (entry.bitrate > 0 && duration != null) entry.bitrate * duration / 8 else null
@@ -210,9 +221,9 @@ object TikTokExtractor {
                             headers = dlHeaders,
                             videoHeaders = dlHeaders,
                             audioHeaders = dlHeaders,
-                            fallbackUrls = listOfNotNull(
-                                playAddrUrl?.takeIf { it.isNotBlank() && it != entry.urls.first() }
-                            )
+                            fallbackUrls = muxedFallbacks
+                                .filter { it != entry.urls.first() }
+                                .take(3)
                         )
                     )
                 } else {
@@ -244,7 +255,8 @@ object TikTokExtractor {
                         audioUrl = musicUrl,
                         headers = dlHeaders,
                         videoHeaders = dlHeaders,
-                        audioHeaders = dlHeaders
+                        audioHeaders = dlHeaders,
+                        fallbackUrls = muxedFallbacks.filter { it != url }.take(3)
                     )
                 )
             } else {
@@ -261,7 +273,7 @@ object TikTokExtractor {
             }
         }
 
-        flexibleString(video?.opt("downloadAddr"))?.let { url ->
+        downloadAddrUrl?.let { url ->
             addFormat(
                 FormatOption(
                     id = "tt-dl",

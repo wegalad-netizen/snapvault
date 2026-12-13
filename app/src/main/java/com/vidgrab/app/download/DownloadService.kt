@@ -2,12 +2,15 @@ package com.vidgrab.app.download
 
 import android.app.Notification
 import android.app.Service
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Environment
 import android.os.IBinder
+import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -260,6 +263,33 @@ object DownloadHub {
     }
 }
 
+/** Writes a readable error file to Downloads so failures can be diagnosed without screenshots. */
+object DownloadErrorLog {
+    fun write(context: Context, request: QueuedDownload, error: Throwable) {
+        val report = buildString {
+            append("SnapVault download error\n")
+            append("Time: ${java.util.Date()}\n")
+            append("Title: ${request.info.title}\n")
+            append("Source: ${request.info.sourceUrl}\n")
+            append("Format: ${request.format.label} (${request.format.kind}) includeSound=${request.includeSound}\n\n")
+            append(error.stackTraceToString())
+        }
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "vidgrab-download-error-${System.currentTimeMillis()}.txt")
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Files.getContentUri("external"), values)
+            uri?.let { u ->
+                context.contentResolver.openOutputStream(u)?.use { out ->
+                    out.write(report.toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+}
+
 class DownloadService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -349,6 +379,7 @@ class DownloadService : Service() {
                     }
                 } catch (e: Exception) {
                     state.error = e.message ?: "Download failed"
+                    DownloadErrorLog.write(applicationContext, request, e)
                 } finally {
                     DownloadHub.clearCurrent()
                     state.active = false
