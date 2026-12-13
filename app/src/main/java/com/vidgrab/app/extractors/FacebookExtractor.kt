@@ -20,25 +20,54 @@ object FacebookExtractor {
         return null
     }
 
+    /** Searches a fetched page (share/short-link landing page) for the canonical video ID. */
+    private fun findVideoIdInHtml(html: String): String? {
+        // og:url / canonical usually points at the real video page.
+        metaContent(html, "og:url")?.let { og ->
+            findVideoId(decodeHtmlEntities(og))?.let { return it }
+        }
+        val patterns = listOf(
+            Regex("""(?:/videos/|/reel/)(\d{8,})"""),
+            Regex("""watch/\?v=(\d{8,})"""),
+            Regex("""video_id["']?\s*[:=]\s*["']?(\d{8,})"""),
+            Regex("""["']videoID["']\s*:\s*["']?(\d{8,})""")
+        )
+        for (p in patterns) p.find(html)?.let { return it.groupValues[1] }
+        return null
+    }
+
     fun extract(rawUrl: String): VideoInfo {
         val headers = mapOf(
             "User-Agent" to Net.DESKTOP_UA,
             "Accept-Language" to "en-US,en;q=0.9"
         )
-        // Resolve short links (fb.watch/...) by following redirects.
-        var effectiveUrl = rawUrl
-        if (rawUrl.contains("fb.watch") || rawUrl.contains("fb.com/")) {
+        // Pull the first URL out of the pasted text (shares often include extra words).
+        val urlOnly = Regex("""https?://\S+""").find(rawUrl)?.value
+            ?.trimEnd(',', '"', '\'') ?: rawUrl.trim()
+
+        var videoId = findVideoId(urlOnly)
+
+        // Short/share links (fb.watch/..., facebook.com/share/v/..., /share/r/...)
+        // contain no numeric ID — resolve them by following redirects, then
+        // fall back to searching the returned page for the canonical video URL.
+        if (videoId == null) {
             try {
-                val (finalUrl, _) = Net.getText(rawUrl, headers)
-                effectiveUrl = finalUrl
-            } catch (e: Exception) { /* fall through with original url */ }
+                val (finalUrl, body) = Net.getText(urlOnly, headers)
+                videoId = findVideoId(finalUrl) ?: findVideoIdInHtml(body)
+            } catch (e: Exception) { /* fall through to last-resort fetch below */ }
+        }
+        if (videoId == null) {
+            try {
+                val (_, body) = Net.getText(urlOnly, headers)
+                videoId = findVideoIdInHtml(body)
+            } catch (e: Exception) { /* handled by the error below */ }
         }
 
-        val videoId = findVideoId(effectiveUrl) ?: findVideoId(rawUrl)
-            ?: throw ExtractionException("Could not find a Facebook video ID in that link")
+        val resolvedId = videoId
+            ?: throw ExtractionException("Could not read that Facebook link. Copy the video link again from the Facebook app's Share menu and try once more.")
 
         val (_, embedHtml) = Net.getText(
-            "https://www.facebook.com/video/embed?video_id=$videoId",
+            "https://www.facebook.com/video/embed?video_id=$resolvedId",
             headers
         )
         val hd = extractSrc(embedHtml, "hd_src")
@@ -81,16 +110,16 @@ object FacebookExtractor {
             )
         }
 
-        val (title, thumbnail) = fetchWatchMeta(videoId, headers)
+        val (title, thumbnail) = fetchWatchMeta(resolvedId, headers)
         val duration = Regex(""""duration_s":(\d+)""").find(embedHtml)?.groupValues?.get(1)?.toLongOrNull()
 
         return VideoInfo(
             platform = Platform.FACEBOOK,
-            title = title ?: "Facebook video $videoId",
+            title = title ?: "Facebook video $resolvedId",
             author = null,
             durationSeconds = duration,
             thumbnailUrl = thumbnail,
-            sourceUrl = "https://www.facebook.com/watch/?v=$videoId",
+            sourceUrl = "https://www.facebook.com/watch/?v=$resolvedId",
             formats = formats
         )
     }
