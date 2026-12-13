@@ -46,7 +46,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun HistoryScreen(db: DatabaseHelper, refreshTick: Int) {
+fun HistoryScreen(
+    db: DatabaseHelper,
+    refreshTick: Int,
+    onPlayVideo: (uri: String, title: String) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -147,7 +151,11 @@ fun HistoryScreen(db: DatabaseHelper, refreshTick: Int) {
                                     Spacer(Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         item.fileUri?.let { uri ->
-                                            TextButton(onClick = { openDownloadedFile(context, uri) }) { Text("Open") }
+                                            val isAudioOnly = item.formatLabel.contains("Audio only")
+                                            TextButton(onClick = {
+                                                if (isAudioOnly) openDownloadedFile(context, uri)
+                                                else onPlayVideo(uri, item.title)
+                                            }) { Text(if (isAudioOnly) "Open" else "Play") }
                                         }
                                         TextButton(onClick = {
                                             clipboard.setText(AnnotatedString(item.sourceUrl))

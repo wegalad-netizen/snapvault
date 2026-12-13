@@ -47,6 +47,20 @@ object YouTubeExtractor {
             .put("osVersion", "11")
     )
 
+    private fun visionosClient() = ClientSpec(
+        name = "VISIONOS",
+        number = 101,
+        userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        context = JSONObject()
+            .put("clientName", "VISIONOS")
+            .put("clientVersion", "1.02")
+            .put("deviceMake", "Apple")
+            .put("deviceModel", "RealityDevice17,1")
+            .put("userAgent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15")
+            .put("osName", "visionOS")
+            .put("osVersion", "26.5.23O471")
+    )
+
     private fun iosProducerClient() = ClientSpec(
         name = "IOS_PRODUCER",
         number = 92,
@@ -68,9 +82,11 @@ object YouTubeExtractor {
         val visitorData = fetchVisitorData(videoId)
         val androidSpec = androidClient()
         val iosSpec = iosProducerClient()
+        val visionSpec = visionosClient()
         if (!visitorData.isNullOrBlank()) {
             androidSpec.context.put("visitorData", visitorData)
             iosSpec.context.put("visitorData", visitorData)
+            visionSpec.context.put("visitorData", visitorData)
         }
 
         val androidResp = player(videoId, androidSpec, visitorData)
@@ -107,6 +123,20 @@ object YouTubeExtractor {
                     mime.startsWith("audio/mp4") -> audios.add(f)
                 }
             }
+            // Merge higher-resolution MP4 streams from the VISIONOS client
+            // (1440p/2160p and beyond when the video has them).
+            val visionResp = runCatching { player(videoId, visionSpec, visitorData) }.getOrNull()
+            val visionAdaptive = visionResp?.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats")
+            if (visionAdaptive != null) {
+                val knownHeights = videos.map { it.optInt("height") }.toMutableSet()
+                for (i in 0 until visionAdaptive.length()) {
+                    val f = visionAdaptive.optJSONObject(i) ?: continue
+                    if (!f.optString("mimeType").startsWith("video/mp4")) continue
+                    if (f.optString("url").isBlank()) continue
+                    if (knownHeights.add(f.optInt("height"))) videos.add(f)
+                }
+            }
+
             val bestAudio = audios.firstOrNull { it.optInt("itag") == 140 }
                 ?: audios.maxByOrNull { it.optLong("bitrate") }
             if (bestAudio != null) {
@@ -114,7 +144,13 @@ object YouTubeExtractor {
                 val audioSize = bestAudio.optString("contentLength").toLongOrNull()
                 val iosHeaders = mapOf("User-Agent" to iosProducerClient().userAgent)
                 videos.sortedByDescending { it.optInt("height") }.forEach { v ->
-                    val label = v.optString("qualityLabel").ifBlank { "${v.optInt("height")}p" }
+                    val rawLabel = v.optString("qualityLabel").ifBlank { "${v.optInt("height")}p" }
+                    val height = v.optInt("height")
+                    val label = when {
+                        height >= 4320 && !rawLabel.contains("8K") -> "$rawLabel (8K)"
+                        height in 2160..4319 && !rawLabel.contains("4K") -> "$rawLabel (4K)"
+                        else -> rawLabel
+                    }
                     val vSize = v.optString("contentLength").toLongOrNull()
                     val total = if (vSize != null && audioSize != null) vSize + audioSize else vSize
                     formats.add(

@@ -74,6 +74,8 @@ fun VidGrabRoot(
     val context = LocalContext.current
     val db = remember { DatabaseHelper(context) }
     var tab by remember { mutableStateOf(0) }
+    var playingUri by remember { mutableStateOf<String?>(null) }
+    var playingTitle by remember { mutableStateOf("") }
     var historyRefresh by remember { mutableIntStateOf(0) }
     val downloadState = DownloadHub.state
     val updateState = remember { UpdateUiState() }
@@ -273,6 +275,7 @@ fun VidGrabRoot(
 
     Scaffold(
         bottomBar = {
+            if (playingUri == null) {
             NavigationBar {
                 NavigationBarItem(
                     selected = tab == 0,
@@ -299,8 +302,17 @@ fun VidGrabRoot(
                     label = { Text("Settings") }
                 )
             }
+            }
         }
     ) { padding ->
+        val activePlayerUri = playingUri
+        if (activePlayerUri != null) {
+            PlayerScreen(
+                uriString = activePlayerUri,
+                title = playingTitle,
+                onBack = { playingUri = null }
+            )
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -313,8 +325,18 @@ fun VidGrabRoot(
                     initialUrl = incomingUrl,
                     onHistoryChanged = { historyRefresh++ }
                 )
-                1 -> LibraryScreen()
-                2 -> HistoryScreen(db = db, refreshTick = historyRefresh)
+                1 -> LibraryScreen(onPlay = { file ->
+                    playingUri = file.uri
+                    playingTitle = file.name
+                })
+                2 -> HistoryScreen(
+                    db = db,
+                    refreshTick = historyRefresh,
+                    onPlayVideo = { uri, title ->
+                        playingUri = uri
+                        playingTitle = title
+                    }
+                )
                 else -> SettingsScreen(
                     updateMessage = updateState.message,
                     checkingUpdate = updateState.checking,
@@ -325,6 +347,7 @@ fun VidGrabRoot(
                     onThemeModeChange = onThemeModeChange
                 )
             }
+        }
         }
     }
 }

@@ -69,7 +69,7 @@ data class LibraryFile(
 )
 
 @Composable
-fun LibraryScreen() {
+fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -200,7 +200,9 @@ fun LibraryScreen() {
                                     Text(file.relativePath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.height(4.dp))
                                     Row {
-                                        IconButton(onClick = { openDownloadedFile(context, file.uri) }) {
+                                        IconButton(onClick = {
+                                            if (file.isAudio) openDownloadedFile(context, file.uri) else onPlay(file)
+                                        }) {
                                             Icon(Icons.Filled.PlayArrow, contentDescription = "Play")
                                         }
                                         IconButton(onClick = { shareLibraryFile(context, file) }) {
