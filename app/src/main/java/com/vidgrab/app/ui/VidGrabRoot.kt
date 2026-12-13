@@ -64,7 +64,11 @@ class UpdateUiState {
 }
 
 @Composable
-fun VidGrabRoot(incomingUrl: String?) {
+fun VidGrabRoot(
+    incomingUrl: String?,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit
+) {
     val context = LocalContext.current
     val db = remember { DatabaseHelper(context) }
     var tab by remember { mutableStateOf(0) }
@@ -307,7 +311,9 @@ fun VidGrabRoot(incomingUrl: String?) {
                     checkingUpdate = updateState.checking,
                     onCheckUpdate = { checkForUpdates(manual = true) },
                     appVersion = appVersion,
-                    packageName = context.packageName
+                    packageName = context.packageName,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange
                 )
             }
         }

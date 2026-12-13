@@ -10,20 +10,36 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.vidgrab.app.ui.ThemeMode
+import com.vidgrab.app.ui.ThemePrefs
 import com.vidgrab.app.ui.VidGrabRoot
 import com.vidgrab.app.ui.VidGrabTheme
 
 class MainActivity : ComponentActivity() {
 
     private var incomingUrl by mutableStateOf<String?>(null)
+    private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        themeMode = ThemePrefs.get(this)
         incomingUrl = extractSharedUrl(intent)
         setContent {
-            VidGrabTheme {
+            val darkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> androidx.compose.foundation.isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            VidGrabTheme(darkTheme = darkTheme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    VidGrabRoot(incomingUrl = incomingUrl)
+                    VidGrabRoot(
+                        incomingUrl = incomingUrl,
+                        themeMode = themeMode,
+                        onThemeModeChange = { mode ->
+                            themeMode = mode
+                            ThemePrefs.set(this, mode)
+                        }
+                    )
                 }
             }
         }
