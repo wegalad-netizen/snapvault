@@ -54,13 +54,13 @@ jobs:
           echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/vidgrab.jks"
           export KEYSTORE_PATH="$GITHUB_WORKSPACE/vidgrab.jks"
           ./gradlew assembleRelease --stacktrace
-          cp app/build/outputs/apk/release/app-release.apk "VidGrab-${GITHUB_REF_NAME}.apk"
-          ls -lh VidGrab-*.apk
+          cp app/build/outputs/apk/release/app-release.apk "SnapVault-${GITHUB_REF_NAME}.apk"
+          ls -lh SnapVault-*.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: VidGrab-${{ github.ref_name }}.apk
+          files: SnapVault-${{ github.ref_name }}.apk
           generate_release_notes: true
           fail_on_unmatched_files: true
         env:

@@ -1,4 +1,4 @@
-# VidGrab
+# SnapVault
 
 **FB / TikTok / YouTube video downloader for Android** — paste a link, pick a
 quality, and save the video straight to your gallery. Built with Kotlin +
@@ -15,7 +15,7 @@ Jetpack Compose. Downloads are extracted on-device (no third-party server):
 - Paste link (or use **Share** from the YouTube/TikTok/Facebook app)
 - Quality / format picker — video, HD video+audio, and audio-only options
 - Download history stored locally on the phone (no account needed)
-- Download progress with notifications, saved to `Movies/VidGrab`
+- Download progress with notifications, saved to `Movies/SnapVault`
 - **In-app auto-updater** — checks GitHub Releases on launch, downloads the
   new APK, and installs it from inside the app (Settings → Check for updates
   to check manually)

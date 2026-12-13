@@ -154,7 +154,7 @@ fun VidGrabRoot(
     fun installDownloadedUpdate() {
         val file = updateState.downloadedFile ?: return
         if (!Updater.canInstall(context)) {
-            context.showToast("Allow installs for VidGrab, then tap Install again")
+            context.showToast("Allow installs for SnapVault, then tap Install again")
             Updater.install(context, file) // opens the permission screen
             return
         }
@@ -176,7 +176,7 @@ fun VidGrabRoot(
             title = { Text("Update available") },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text("VidGrab ${release.tagName} is available (you have $appVersion).")
+                    Text("SnapVault ${release.tagName} is available (you have $appVersion).")
                     if (release.notes.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
                         Text(release.notes)
@@ -223,9 +223,9 @@ fun VidGrabRoot(
             text = {
                 Text(
                     if (Updater.canInstall(context)) {
-                        "The new version is downloaded. Tap Install to update VidGrab."
+                        "The new version is downloaded. Tap Install to update SnapVault."
                     } else {
-                        "Android needs your permission to install apps from VidGrab. Tap Install, allow it, then tap Install again."
+                        "Android needs your permission to install apps from SnapVault. Tap Install, allow it, then tap Install again."
                     }
                 )
             },
@@ -246,7 +246,7 @@ fun VidGrabRoot(
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        "VidGrab crashed last time. Please copy this report and send it in the chat so it can be fixed:",
+                        "SnapVault crashed last time. Please copy this report and send it in the chat so it can be fixed:",
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall
                     )
                     Spacer(Modifier.height(8.dp))

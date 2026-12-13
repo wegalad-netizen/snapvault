@@ -215,7 +215,7 @@ fun SettingsScreen(
                 Text("Updates", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                 Text("App version $appVersion", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    "VidGrab checks GitHub Releases and can install new versions right from inside the app.",
+                    "SnapVault checks GitHub Releases and can install new versions right from inside the app.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -239,13 +239,13 @@ fun SettingsScreen(
                 Text("About downloads", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
                 Text("• No account needed — just paste a link.", style = MaterialTheme.typography.bodyMedium)
                 Text("• YouTube, TikTok and Facebook links are supported.", style = MaterialTheme.typography.bodyMedium)
-                Text("• Videos are saved to Movies/VidGrab, audio to Music/VidGrab.", style = MaterialTheme.typography.bodyMedium)
+                Text("• Videos are saved to Movies/SnapVault, audio to Music/SnapVault.", style = MaterialTheme.typography.bodyMedium)
                 Text("• Only download content you have the right to save.", style = MaterialTheme.typography.bodyMedium)
             }
         }
 
         Text(
-            "VidGrab $appVersion • $packageName",
+            "SnapVault $appVersion • $packageName",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth()

@@ -227,7 +227,7 @@ fun DownloadScreen(
                     }
                     if (state.completedFileName != null) {
                         Text(
-                            "Saved to Movies/VidGrab\n${state.completedFileName}",
+                            "Saved to Movies/SnapVault\n${state.completedFileName}",
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -317,7 +317,7 @@ fun DownloadScreen(
                             state.message = "Done"
                             onHistoryChanged()
                             withContext(Dispatchers.Main) {
-                                context.showToast("Download saved to Movies/VidGrab")
+                                context.showToast("Download saved to Movies/SnapVault")
                             }
                         } catch (e: CancellationException) {
                             state.error = "Download cancelled"

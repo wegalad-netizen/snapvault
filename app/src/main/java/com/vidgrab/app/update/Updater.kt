@@ -56,7 +56,7 @@ object Updater {
     suspend fun checkLatest(context: Context): Release? = withContext(Dispatchers.IO) {
         val url = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         val headers = mapOf(
-            "User-Agent" to "VidGrab/${localVersion(context)}",
+            "User-Agent" to "SnapVault/${localVersion(context)}",
             "Accept" to "application/vnd.github+json"
         )
         val requestBuilder = Request.Builder().url(url)
@@ -69,7 +69,7 @@ object Updater {
         val notes = json.optString("body")
         val assets = json.optJSONArray("assets")
         var apkUrl: String? = null
-        var apkName = "VidGrab.apk"
+        var apkName = "SnapVault.apk"
         if (assets != null) {
             for (i in 0 until assets.length()) {
                 val a = assets.optJSONObject(i) ?: continue
@@ -102,7 +102,7 @@ object Updater {
         if (dest.exists()) dest.delete()
         val request = Request.Builder()
             .url(release.apkUrl)
-            .header("User-Agent", "VidGrab/${localVersion(context)}")
+            .header("User-Agent", "SnapVault/${localVersion(context)}")
             .get().build()
         Net.execute(request).use { resp ->
             if (!resp.isSuccessful) throw IOException("Update download failed: HTTP ${resp.code}")

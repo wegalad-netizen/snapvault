@@ -35,7 +35,7 @@ class Downloader(private val context: Context) {
     }
 
     /**
-     * Downloads [format] of [info] into Movies/VidGrab (or Music/VidGrab for audio).
+     * Downloads [format] of [info] into Movies/SnapVault (or Music/SnapVault for audio).
      * Combined YouTube formats are remuxed on-device. Returns the saved item.
      */
     suspend fun download(
@@ -171,9 +171,9 @@ class Downloader(private val context: Context) {
 
     private fun mediaStoreValues(fileName: String, mime: String, isAudio: Boolean, pending: Boolean): ContentValues {
         val relativePath = if (isAudio) {
-            "${Environment.DIRECTORY_MUSIC}/VidGrab"
+            "${Environment.DIRECTORY_MUSIC}/SnapVault"
         } else {
-            "${Environment.DIRECTORY_MOVIES}/VidGrab"
+            "${Environment.DIRECTORY_MOVIES}/SnapVault"
         }
         return ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)

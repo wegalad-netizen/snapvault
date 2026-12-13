@@ -25,7 +25,7 @@ object CrashReporter {
 
     private fun writeReport(context: Context, throwable: Throwable) {
         val report = buildString {
-            append("VidGrab crash report\n")
+            append("SnapVault crash report\n")
             append("Time: ${java.util.Date()}\n")
             append("Version: ${runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
