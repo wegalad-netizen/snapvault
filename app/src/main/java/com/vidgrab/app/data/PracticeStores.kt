@@ -42,7 +42,7 @@ object BookmarkStore {
     }
 }
 
-data class TakeMeta(val path: String, val name: String, val createdAt: Long)
+data class TakeMeta(val path: String, val name: String, val createdAt: Long, val favorite: Boolean = false)
 
 object TakeStore {
     private const val PREFS = "practice_takes"
@@ -55,7 +55,7 @@ object TakeStore {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                result.add(TakeMeta(o.optString("path"), o.optString("name"), o.optLong("created")))
+                result.add(TakeMeta(o.optString("path"), o.optString("name"), o.optLong("created"), o.optBoolean("favorite", false)))
             }
         }
         return result.filter { File(it.path).exists() }
@@ -64,7 +64,7 @@ object TakeStore {
     fun save(context: Context, fileUri: String, takes: List<TakeMeta>) {
         val arr = JSONArray()
         for (t in takes) {
-            arr.put(JSONObject().put("path", t.path).put("name", t.name).put("created", t.createdAt))
+            arr.put(JSONObject().put("path", t.path).put("name", t.name).put("created", t.createdAt).put("favorite", t.favorite))
         }
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(practiceKey(fileUri), arr.toString()).apply()
@@ -117,6 +117,70 @@ object LibraryMetaStore {
             .put("favorite", meta.favorite)
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString("meta_" + practiceKey(uri), obj.toString()).apply()
+    }
+}
+
+data class VoicePreset(val name: String, val speed: Float, val pitch: Float)
+
+object VoicePresets {
+    private const val PREFS = "voice_presets"
+    private const val KEY = "list"
+
+    fun load(context: Context): List<VoicePreset> {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, null) ?: return emptyList()
+        val result = mutableListOf<VoicePreset>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                result.add(VoicePreset(o.optString("name"), o.optDouble("speed", 1.0).toFloat(), o.optDouble("pitch", 1.0).toFloat()))
+            }
+        }
+        return result
+    }
+
+    fun save(context: Context, presets: List<VoicePreset>) {
+        val arr = JSONArray()
+        for (p in presets) {
+            arr.put(JSONObject().put("name", p.name).put("speed", p.speed.toDouble()).put("pitch", p.pitch.toDouble()))
+        }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, arr.toString()).apply()
+    }
+
+    fun add(context: Context, preset: VoicePreset): List<VoicePreset> {
+        val updated = load(context).filter { it.name != preset.name } + preset
+        save(context, updated)
+        return updated
+    }
+
+    fun remove(context: Context, name: String): List<VoicePreset> {
+        val updated = load(context).filter { it.name != name }
+        save(context, updated)
+        return updated
+    }
+}
+
+object PeaksStore {
+    private const val PREFS = "waveform_peaks"
+
+    fun load(context: Context, fileUri: String): List<Float>? {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(practiceKey(fileUri), null) ?: return null
+        val result = mutableListOf<Float>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) result.add(arr.optDouble(i, 0.0).toFloat())
+        }
+        return result.takeIf { it.isNotEmpty() }
+    }
+
+    fun save(context: Context, fileUri: String, peaks: List<Float>) {
+        val arr = JSONArray()
+        for (p in peaks) arr.put(p.toDouble())
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(practiceKey(fileUri), arr.toString()).apply()
     }
 }
 

@@ -13,8 +13,10 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
@@ -35,14 +37,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -55,10 +62,14 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,11 +79,16 @@ import androidx.core.content.ContextCompat
 import com.vidgrab.app.data.Bookmark
 import com.vidgrab.app.data.BookmarkStore
 import com.vidgrab.app.data.DatabaseHelper
+import com.vidgrab.app.data.PeaksStore
 import com.vidgrab.app.data.SubtitleStore
 import com.vidgrab.app.data.TakeMeta
 import com.vidgrab.app.data.TakeStore
+import com.vidgrab.app.data.VoicePreset
+import com.vidgrab.app.data.VoicePresets
+import com.vidgrab.app.download.ClipExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.ln
@@ -85,6 +101,7 @@ private class PlayerHolder {
     var takePlayer: MediaPlayer? = null
     var recorder: MediaRecorder? = null
     var recordingFile: File? = null
+    var surfaceTexture: SurfaceTexture? = null
 }
 
 fun formatClock(ms: Long): String {
@@ -142,6 +159,12 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
     var recording by remember { mutableStateOf(false) }
     var recordElapsedMs by remember { mutableLongStateOf(0L) }
     var playingTakePath by remember { mutableStateOf<String?>(null) }
+    var peaks by remember { mutableStateOf<List<Float>>(emptyList()) }
+    var audioOnly by remember { mutableStateOf(false) }
+    var presets by remember { mutableStateOf(VoicePresets.load(context)) }
+    var showPresetDialog by remember { mutableStateOf(false) }
+    var presetNameText by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
 
     BackHandler { onBack() }
 
@@ -277,6 +300,22 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
         }
     }
 
+    LaunchedEffect(uriString) {
+        val cached = PeaksStore.load(context, uriString)
+        if (cached != null) {
+            peaks = cached
+        } else {
+            val computed = withContext(Dispatchers.IO) {
+                runCatching { ClipExporter.computePeaks(context, Uri.parse(uriString)) }
+                    .getOrDefault(emptyList())
+            }
+            if (computed.isNotEmpty()) {
+                PeaksStore.save(context, uriString, computed)
+                peaks = computed
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -300,6 +339,7 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                     TextureView(ctx).apply {
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                                holder.surfaceTexture = st
                                 val mp = MediaPlayer()
                                 holder.player = mp
                                 mp.setSurface(Surface(st))
@@ -328,7 +368,8 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
+                modifier = if (audioOnly) Modifier.height(0.dp)
+                else Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
             )
             if (!prepared) {
                 Box(
@@ -388,6 +429,69 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                 }
             )
 
+            if (peaks.isNotEmpty()) {
+                val activeColor = MaterialTheme.colorScheme.primary
+                val idleColor = MaterialTheme.colorScheme.onSurfaceVariant
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .pointerInput(durationMs) {
+                            detectTapGestures { offset ->
+                                if (durationMs > 0 && size.width > 0) {
+                                    val target = ((offset.x / size.width).coerceIn(0f, 1f) * durationMs).toLong()
+                                    positionMs = target
+                                    runCatching { holder.player?.seekTo(target.toInt()) }
+                                }
+                            }
+                        }
+                ) {
+                    val barWidth = size.width / peaks.size
+                    val a = loopA
+                    val b = loopB
+                    if (loopEnabled && a != null && b != null && durationMs > 0) {
+                        val x1 = (a.toFloat() / durationMs.toFloat()) * size.width
+                        val x2 = (b.toFloat() / durationMs.toFloat()) * size.width
+                        drawRect(
+                            color = Color.Red.copy(alpha = 0.18f),
+                            topLeft = Offset(x1, 0f),
+                            size = Size((x2 - x1).coerceAtLeast(0f), size.height)
+                        )
+                    }
+                    peaks.forEachIndexed { index, peak ->
+                        val barHeight = (peak * size.height).coerceAtLeast(2f)
+                        val x = index * barWidth
+                        val frac = (index + 0.5f) / peaks.size
+                        val inLoop = loopEnabled && a != null && b != null && durationMs > 0 &&
+                            frac >= a.toFloat() / durationMs.toFloat() &&
+                            frac <= b.toFloat() / durationMs.toFloat()
+                        drawRect(
+                            color = if (inLoop) activeColor else idleColor,
+                            topLeft = Offset(x, (size.height - barHeight) / 2),
+                            size = Size(barWidth * 0.7f, barHeight)
+                        )
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = audioOnly,
+                    onCheckedChange = { on ->
+                        audioOnly = on
+                        runCatching {
+                            if (on) {
+                                holder.player?.setSurface(null)
+                            } else {
+                                holder.surfaceTexture?.let { holder.player?.setSurface(Surface(it)) }
+                            }
+                        }
+                    }
+                )
+                Spacer(Modifier.size(8.dp))
+                Text("Audio only (screen off, saves battery)")
+            }
+
             // A-B loop controls
             Text("Practice loop (A-B)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -441,6 +545,65 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                 valueRange = 0.5f..2f,
                 steps = 23
             )
+
+            Text("Voice presets", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (presets.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    presets.forEach { preset ->
+                        Box {
+                            TextButton(onClick = {
+                                speed = preset.speed
+                                pitch = preset.pitch
+                                applySpeedPitch()
+                            }) { Text(preset.name) }
+                            IconButton(
+                                onClick = { presets = VoicePresets.remove(context, preset.name) },
+                                modifier = Modifier.align(Alignment.TopEnd).size(20.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Delete preset", modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            OutlinedButton(onClick = {
+                presetNameText = ""
+                showPresetDialog = true
+            }) { Text("Save current speed/pitch as preset") }
+
+            if (showPresetDialog) {
+                AlertDialog(
+                    onDismissRequest = { showPresetDialog = false },
+                    title = { Text("Save voice preset") },
+                    text = {
+                        OutlinedTextField(
+                            value = presetNameText,
+                            onValueChange = { presetNameText = it },
+                            label = { Text("Preset name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                val name = presetNameText.trim()
+                                if (name.isNotBlank()) {
+                                    presets = VoicePresets.add(context, VoicePreset(name, speed, pitch))
+                                }
+                                showPresetDialog = false
+                            },
+                            enabled = presetNameText.isNotBlank()
+                        ) { Text("Save") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showPresetDialog = false }) { Text("Cancel") }
+                    }
+                )
+            }
 
             // Bookmarks
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -496,7 +659,21 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
-                            Text("${formatClock(cue.startMs)}  ${cue.text.replace("\n", " ")}", style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${formatClock(cue.startMs)}  ${cue.text.replace("\n", " ")}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    loopA = cue.startMs
+                                    loopB = cue.endMs
+                                    loopEnabled = true
+                                    positionMs = cue.startMs
+                                    runCatching { holder.player?.seekTo(cue.startMs.toInt()) }
+                                }) { Text("Loop line") }
+                            }
                         }
                     }
                 }
@@ -521,7 +698,7 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                     if (granted) startRecording() else recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }) { Text("Start recording") }
             }
-            takes.forEach { take ->
+            takes.sortedByDescending { it.favorite }.forEach { take ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { toggleTake(take) }) {
                         Icon(
@@ -538,6 +715,29 @@ fun PlayerScreen(uriString: String, title: String, sourceUrl: String? = null, on
                         )
                     }
                     Text("vs original ↓", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    IconButton(onClick = {
+                        val updated = takes.map {
+                            if (it.path == take.path) it.copy(favorite = !it.favorite) else it
+                        }
+                        TakeStore.save(context, uriString, updated)
+                        takes = updated
+                    }) {
+                        Icon(
+                            if (take.favorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            contentDescription = "Favorite take",
+                            tint = if (take.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = {
+                        scope.launch {
+                            try {
+                                ClipExporter.extractAudio(context, Uri.fromFile(File(take.path)), take.name, wav = true)
+                                context.showToast("WAV saved to Music/SnapVault")
+                            } catch (e: Exception) {
+                                context.showToast("WAV export failed: ${e.message ?: "error"}")
+                            }
+                        }
+                    }) { Text("WAV") }
                     IconButton(onClick = {
                         takes = TakeStore.remove(context, uriString, take.path)
                         if (playingTakePath == take.path) {

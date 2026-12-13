@@ -75,6 +75,92 @@ object ClipExporter {
         }
     }
 
+    /** Decodes the audio track and returns [buckets] peak amplitudes (0..1) for a waveform view. */
+    suspend fun computePeaks(context: Context, sourceUri: Uri, buckets: Int = 90): List<Float> =
+        withContext(Dispatchers.IO) {
+            val input = copyToTemp(context, sourceUri)
+            val extractor = MediaExtractor()
+            var decoder: MediaCodec? = null
+            try {
+                extractor.setDataSource(input.absolutePath)
+                val audioIndex = findTrack(extractor, wantVideo = false)
+                if (audioIndex < 0) return@withContext List(buckets) { 0f }
+                val format = extractor.getTrackFormat(audioIndex)
+                val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    format.getLong(MediaFormat.KEY_DURATION)
+                } else 0L
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return@withContext List(buckets) { 0f }
+                var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                    format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                } else 2
+                extractor.selectTrack(audioIndex)
+                decoder = MediaCodec.createDecoderByType(mime)
+                decoder.configure(format, null, null, 0)
+                decoder.start()
+                val peaks = FloatArray(buckets)
+                val info = MediaCodec.BufferInfo()
+                var inputDone = false
+                var outputDone = false
+                while (!outputDone) {
+                    if (!inputDone) {
+                        val inIndex = decoder.dequeueInputBuffer(10_000)
+                        if (inIndex >= 0) {
+                            val inBuffer = decoder.getInputBuffer(inIndex)!!
+                            val size = extractor.readSampleData(inBuffer, 0)
+                            if (size < 0) {
+                                decoder.queueInputBuffer(inIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                decoder.queueInputBuffer(inIndex, 0, size, extractor.sampleTime, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+                    val outIndex = decoder.dequeueOutputBuffer(info, 10_000)
+                    when (outIndex) {
+                        MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            val outFormat = decoder.outputFormat
+                            if (outFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                pcmEncoding = outFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                            }
+                        }
+                        else -> if (outIndex >= 0) {
+                            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                                val outBuffer = decoder.getOutputBuffer(outIndex)!!
+                                outBuffer.position(info.offset)
+                                val bytes = ByteArray(info.size)
+                                outBuffer.get(bytes)
+                                val pcm = convertToPcm16(bytes, pcmEncoding)
+                                val bucket = if (durationUs > 0) {
+                                    ((info.presentationTimeUs.toFloat() / durationUs.toFloat()) * buckets).toInt()
+                                } else 0
+                                val safeBucket = bucket.coerceIn(0, buckets - 1)
+                                var peak = 0f
+                                var i = 0
+                                while (i + 1 < pcm.size) {
+                                    val sample = ((pcm[i + 1].toInt() shl 8) or (pcm[i].toInt() and 0xFF)).toShort().toInt()
+                                    val amp = kotlin.math.abs(sample) / 32768f
+                                    if (amp > peak) peak = amp
+                                    i += 2
+                                }
+                                if (peak > peaks[safeBucket]) peaks[safeBucket] = peak
+                            }
+                            decoder.releaseOutputBuffer(outIndex, false)
+                            if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                        }
+                    }
+                }
+                decoder.stop()
+                peaks.map { it.coerceIn(0f, 1f) }
+            } catch (e: Exception) {
+                List(buckets) { 0f }
+            } finally {
+                runCatching { decoder?.release() }
+                runCatching { extractor.release() }
+                input.delete()
+            }
+        }
+
     private fun copyToTemp(context: Context, uri: Uri): File {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IOException("Could not open source file")
