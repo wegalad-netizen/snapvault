@@ -612,6 +612,110 @@ object ClipExporter {
         }
     }
 
+    /** Exports multiple segments (trim-only path): cuts each segment then concatenates them into one MP4. */
+    suspend fun exportSegments(
+        context: Context,
+        sourceUri: Uri,
+        baseName: String,
+        segments: List<Pair<Long, Long>>,
+        speeds: List<Float> = emptyList(),
+        rotationDegrees: Int = 0,
+        onProgress: (String) -> Unit = {}
+    ): Uri = withContext(Dispatchers.IO) {
+        val input = copyToTemp(context, sourceUri)
+        val segFiles = mutableListOf<File>()
+        val finalOut = File(context.cacheDir, "segments_final_${UUID.randomUUID()}.mp4")
+        try {
+            segments.forEachIndexed { index, (startMs, endMs) ->
+                onProgress("Preparing clip ${index + 1} of ${segments.size}…")
+                val segOut = File(context.cacheDir, "seg_${UUID.randomUUID()}.mp4")
+                val endUs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else endMs * 1000
+                muxFiltered(
+                    input, segOut, startMs * 1000, endUs,
+                    includeVideo = true, includeAudio = true,
+                    rotationDegrees = rotationDegrees,
+                    timeScale = speeds.getOrElse(index) { 1f }
+                )
+                segFiles.add(segOut)
+            }
+            onProgress("Joining clips…")
+            concatVideos(segFiles, finalOut)
+            saveToMediaStore(
+                context, finalOut,
+                sanitizeFileName(baseName) + " (edited).mp4",
+                "video/mp4", isAudio = false
+            )
+        } finally {
+            input.delete()
+            segFiles.forEach { it.delete() }
+            finalOut.delete()
+        }
+    }
+
+    private fun concatVideos(files: List<File>, output: File) {
+        if (files.isEmpty()) throw IOException("No clips to join")
+        var muxer: MediaMuxer? = null
+        try {
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var outVideoTrack = -1
+            var outAudioTrack = -1
+            var offsetUs = 0L
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+
+            for ((fileIndex, file) in files.withIndex()) {
+                val extractor = MediaExtractor()
+                try {
+                    extractor.setDataSource(file.absolutePath)
+                    val trackMap = mutableMapOf<Int, Int>()
+                    var fileDurationUs = 0L
+                    for (i in 0 until extractor.trackCount) {
+                        val fmt = extractor.getTrackFormat(i)
+                        val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                        if (fileIndex == 0) {
+                            if (mime.startsWith("video/")) outVideoTrack = muxer.addTrack(fmt)
+                            else if (mime.startsWith("audio/")) outAudioTrack = muxer.addTrack(fmt)
+                        }
+                        val mapped = when {
+                            mime.startsWith("video/") -> outVideoTrack
+                            mime.startsWith("audio/") -> outAudioTrack
+                            else -> -1
+                        }
+                        if (mapped >= 0) trackMap[i] = mapped
+                        if (fileDurationUs == 0L && fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                            fileDurationUs = fmt.getLong(MediaFormat.KEY_DURATION)
+                        }
+                    }
+                    if (outVideoTrack < 0) throw IOException("No video track in clip ${fileIndex + 1}")
+                    if (fileIndex == 0) muxer.start()
+                    for (idx in trackMap.keys) extractor.selectTrack(idx)
+                    var lastTs = 0L
+                    while (true) {
+                        val size = extractor.readSampleData(buffer, 0)
+                        if (size < 0) break
+                        val outTrack = trackMap[extractor.sampleTrackIndex]
+                        val ts = extractor.sampleTime
+                        if (ts > lastTs) lastTs = ts
+                        if (outTrack != null) {
+                            val flags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                                MediaCodec.BUFFER_FLAG_KEY_FRAME
+                            } else 0
+                            info.set(0, size, (ts + offsetUs).coerceAtLeast(0), flags)
+                            muxer.writeSampleData(outTrack, buffer, info)
+                        }
+                        extractor.advance()
+                    }
+                    offsetUs += if (fileDurationUs > 0) fileDurationUs else lastTs
+                } finally {
+                    runCatching { extractor.release() }
+                }
+            }
+            muxer.stop()
+        } finally {
+            runCatching { muxer?.release() }
+        }
+    }
+
     private fun copyToTemp(context: Context, uri: Uri): File {
         val input = context.contentResolver.openInputStream(uri)
             ?: throw IOException("Could not open source file")

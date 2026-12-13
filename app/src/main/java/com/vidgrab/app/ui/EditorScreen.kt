@@ -87,6 +87,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private data class EditorSegment(val startSec: Float, val endSec: Float, val speed: Float = 1f)
+
 @Composable
 fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -113,6 +115,9 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var filmFrames by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var rotationDegrees by remember { mutableIntStateOf(0) }
     var clipSpeed by remember { mutableFloatStateOf(1f) }
+    var segments by remember { mutableStateOf(listOf(EditorSegment(0f, 0f, 1f))) }
+    var selectedSegmentIndex by remember { mutableIntStateOf(0) }
+    var undoSegments by remember { mutableStateOf<List<EditorSegment>?>(null) }
 
     BackHandler { onBack() }
 
@@ -128,6 +133,51 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
 
     val durationSec = (durationMs / 1000f).coerceAtLeast(1f)
     val effectiveEndSec = if (trimEndSec < 0f) durationSec else trimEndSec.coerceIn(0f, durationSec)
+
+    fun commitTrimToSegment() {
+        val end = if (trimEndSec < 0f) durationSec else trimEndSec
+        segments = segments.mapIndexed { idx, seg ->
+            if (idx == selectedSegmentIndex) seg.copy(startSec = trimStartSec, endSec = end, speed = clipSpeed) else seg
+        }
+    }
+
+    fun selectSegment(index: Int) {
+        commitTrimToSegment()
+        val target = index.coerceIn(0, segments.lastIndex)
+        selectedSegmentIndex = target
+        val seg = segments[target]
+        trimStartSec = seg.startSec
+        trimEndSec = seg.endSec
+        clipSpeed = seg.speed
+    }
+
+    fun splitAtPlayhead() {
+        commitTrimToSegment()
+        val current = segments.getOrNull(selectedSegmentIndex) ?: return
+        val t = positionMs / 1000f
+        if (t <= current.startSec + 0.3f || t >= current.endSec - 0.3f) {
+            context.showToast("Move the playhead inside the clip to split it")
+            return
+        }
+        undoSegments = segments
+        val updated = segments.toMutableList()
+        updated[selectedSegmentIndex] = current.copy(endSec = t)
+        updated.add(selectedSegmentIndex + 1, EditorSegment(t, current.endSec, current.speed))
+        segments = updated
+        selectedSegmentIndex += 1
+        val right = updated[selectedSegmentIndex]
+        trimStartSec = right.startSec
+        trimEndSec = right.endSec
+        clipSpeed = right.speed
+    }
+
+    LaunchedEffect(durationMs) {
+        if (durationMs > 0 && segments.size == 1 && segments[0].endSec == 0f) {
+            val seg = segments[0].copy(endSec = durationMs / 1000f)
+            segments = listOf(seg)
+            trimEndSec = seg.endSec
+        }
+    }
 
     fun startRecording() {
         runCatching {
@@ -185,26 +235,46 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
 
     fun startExport() {
         if (exportingStatus != null) return
+        commitTrimToSegment()
+        val exportSegments = segments
+        val useSegments = exportSegments.size > 1
+        if (useSegments && (voiceTake != null || musicFile != null)) {
+            context.showToast("Voice/music exports use one clip range — remove splits or clear voice/music")
+            return
+        }
         val startMs = (trimStartSec * 1000).toLong().coerceAtLeast(0)
         val endMs = if (trimEndSec < 0f) Long.MAX_VALUE else (trimEndSec * 1000).toLong()
         exportingStatus = "Preparing…"
         scope.launch {
             try {
-                ClipExporter.exportEditedVideo(
-                    context = context,
-                    sourceUri = Uri.parse(fileUri),
-                    baseName = title.substringBeforeLast('.'),
-                    trimStartMs = startMs,
-                    trimEndMs = endMs,
-                    voiceFile = voiceTake?.let { File(it.path) },
-                    voiceOffsetMs = voiceTake?.startOffsetMs ?: 0L,
-                    musicFile = musicFile,
-                    musicOffsetMs = musicOffsetMs,
-                    originalGain = origGain,
-                    voiceGain = voiceGain,
-                    rotationDegrees = rotationDegrees,
-                    speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f
-                ) { msg -> exportingStatus = msg }
+                if (useSegments) {
+                    ClipExporter.exportSegments(
+                        context = context,
+                        sourceUri = Uri.parse(fileUri),
+                        baseName = title.substringBeforeLast('.'),
+                        segments = exportSegments.map {
+                            Pair((it.startSec * 1000).toLong(), (it.endSec * 1000).toLong())
+                        },
+                        speeds = exportSegments.map { it.speed },
+                        rotationDegrees = rotationDegrees
+                    ) { msg -> exportingStatus = msg }
+                } else {
+                    ClipExporter.exportEditedVideo(
+                        context = context,
+                        sourceUri = Uri.parse(fileUri),
+                        baseName = title.substringBeforeLast('.'),
+                        trimStartMs = startMs,
+                        trimEndMs = endMs,
+                        voiceFile = voiceTake?.let { File(it.path) },
+                        voiceOffsetMs = voiceTake?.startOffsetMs ?: 0L,
+                        musicFile = musicFile,
+                        musicOffsetMs = musicOffsetMs,
+                        originalGain = origGain,
+                        voiceGain = voiceGain,
+                        rotationDegrees = rotationDegrees,
+                        speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f
+                    ) { msg -> exportingStatus = msg }
+                }
                 exportingStatus = null
                 context.showToast("Edited video saved to Movies/SnapVault")
             } catch (e: Exception) {
@@ -476,6 +546,19 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                             size = Size(barWidth * 0.7f, barHeight)
                         )
                     }
+                    segments.forEach { seg ->
+                        if (durationMs > 0) {
+                            listOf(seg.startSec, seg.endSec).forEach { sec ->
+                                val x = (sec * 1000f / durationMs) * size.width
+                                drawLine(
+                                    color = activeColor,
+                                    start = Offset(x, 0f),
+                                    end = Offset(x, size.height),
+                                    strokeWidth = 3f
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -508,6 +591,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 value = trimStartSec.coerceIn(0f, durationSec),
                 onValueChange = { value ->
                     trimStartSec = minOf(value, (effectiveEndSec - 0.5f).coerceAtLeast(0f))
+                    commitTrimToSegment()
                 },
                 valueRange = 0f..durationSec
             )
@@ -516,6 +600,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 value = effectiveEndSec,
                 onValueChange = { value ->
                     trimEndSec = maxOf(value, trimStartSec + 0.5f)
+                    commitTrimToSegment()
                 },
                 valueRange = 0f..durationSec
             )
@@ -547,7 +632,12 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 listOf(0.5f, 1f, 1.5f, 2f).forEach { s ->
                     val selected = kotlin.math.abs(clipSpeed - s) < 0.001f
                     TextButton(
-                        onClick = { clipSpeed = s },
+                        onClick = {
+                            clipSpeed = s
+                            segments = segments.mapIndexed { idx, seg ->
+                                if (idx == selectedSegmentIndex) seg.copy(speed = s) else seg
+                            }
+                        },
                         enabled = voiceTake == null && musicFile == null
                     ) {
                         Text(
@@ -561,6 +651,61 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             if (voiceTake != null || musicFile != null) {
                 Text(
                     "Speed applies to exports without voice/music added.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text("Clips (segments)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { splitAtPlayhead() }) { Text("Split at playhead") }
+                OutlinedButton(onClick = {
+                    if (segments.size <= 1) {
+                        context.showToast("Only one clip — nothing to delete")
+                    } else {
+                        undoSegments = segments
+                        val kept = segments.filterIndexed { idx, _ -> idx != selectedSegmentIndex }
+                        val newIndex = minOf(selectedSegmentIndex, kept.lastIndex)
+                        segments = kept
+                        selectedSegmentIndex = newIndex
+                        val seg = kept[newIndex]
+                        trimStartSec = seg.startSec
+                        trimEndSec = seg.endSec
+                        clipSpeed = seg.speed
+                    }
+                }) { Text("Delete clip") }
+                TextButton(
+                    onClick = {
+                        val prev = undoSegments ?: return@TextButton
+                        segments = prev
+                        undoSegments = null
+                        selectedSegmentIndex = selectedSegmentIndex.coerceIn(0, prev.lastIndex)
+                        val seg = prev[selectedSegmentIndex]
+                        trimStartSec = seg.startSec
+                        trimEndSec = seg.endSec
+                        clipSpeed = seg.speed
+                    },
+                    enabled = undoSegments != null
+                ) { Text("Undo") }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                segments.forEachIndexed { index, seg ->
+                    val selected = index == selectedSegmentIndex
+                    TextButton(onClick = { selectSegment(index) }) {
+                        Text(
+                            "#${index + 1} ${formatClock((seg.startSec * 1000).toLong())}–${formatClock((seg.endSec * 1000).toLong())} ${if (seg.speed == 1f) "" else "${seg.speed}x"}",
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (segments.size > 1 && (voiceTake != null || musicFile != null)) {
+                Text(
+                    "Voice/music exports use the selected clip range only — remove splits for a full-timeline voice-over.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
