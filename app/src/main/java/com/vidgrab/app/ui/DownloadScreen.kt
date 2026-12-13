@@ -84,7 +84,6 @@ class DownloadUiState {
 @Composable
 fun DownloadScreen(
     db: DatabaseHelper,
-    username: String,
     appScope: CoroutineScope,
     state: DownloadUiState,
     initialUrl: String?,
@@ -308,7 +307,7 @@ fun DownloadScreen(
                     val downloader = Downloader(context)
                     state.job = appScope.launch {
                         try {
-                            val item = downloader.download(current, fmt, username) { p, msg ->
+                            val item = downloader.download(current, fmt) { p, msg ->
                                 state.progress = p
                                 state.message = msg
                             }

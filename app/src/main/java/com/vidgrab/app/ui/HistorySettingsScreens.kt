@@ -19,13 +19,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,7 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun HistoryScreen(db: DatabaseHelper, username: String, refreshTick: Int) {
+fun HistoryScreen(db: DatabaseHelper, refreshTick: Int) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -58,7 +56,7 @@ fun HistoryScreen(db: DatabaseHelper, username: String, refreshTick: Int) {
     fun reload() {
         loading = true
         scope.launch {
-            val list = withContext(Dispatchers.IO) { db.getHistory(username) }
+            val list = withContext(Dispatchers.IO) { db.getHistory() }
             items = list
             loading = false
         }
@@ -75,7 +73,7 @@ fun HistoryScreen(db: DatabaseHelper, username: String, refreshTick: Int) {
                 Button(onClick = {
                     confirmClear = false
                     scope.launch {
-                        withContext(Dispatchers.IO) { db.clearHistory(username) }
+                        withContext(Dispatchers.IO) { db.clearHistory() }
                         items = emptyList()
                     }
                 }) { Text("Clear") }
@@ -167,59 +165,17 @@ fun HistoryScreen(db: DatabaseHelper, username: String, refreshTick: Int) {
 
 @Composable
 fun SettingsScreen(
-    username: String,
     updateMessage: String?,
     checkingUpdate: Boolean,
     onCheckUpdate: () -> Unit,
     appVersion: String,
-    onLogout: () -> Unit
+    packageName: String
 ) {
-    val scopeContext = LocalContext.current
-    var confirmLogout by remember { mutableStateOf(false) }
-
-    if (confirmLogout) {
-        AlertDialog(
-            onDismissRequest = { confirmLogout = false },
-            title = { Text("Log out?") },
-            text = { Text("You will need to log in again to see your download history.") },
-            confirmButton = {
-                Button(onClick = { confirmLogout = false; onLogout() }) { Text("Log out") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmLogout = false }) { Text("Cancel") }
-            }
-        )
-    }
-
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(modifier = Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    androidx.compose.foundation.Canvas(modifier = Modifier.size(48.dp)) {
-                        drawCircle(color = androidx.compose.ui.graphics.Color(0xFF6750A4))
-                    }
-                    Text(
-                        username.firstOrNull()?.uppercase() ?: "U",
-                        color = androidx.compose.ui.graphics.Color.White,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(username, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
-                    Text("Signed in on this phone", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -248,21 +204,15 @@ fun SettingsScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("About downloads", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text("• No account needed — just paste a link.", style = MaterialTheme.typography.bodyMedium)
                 Text("• YouTube, TikTok and Facebook links are supported.", style = MaterialTheme.typography.bodyMedium)
                 Text("• Videos are saved to Movies/VidGrab, audio to Music/VidGrab.", style = MaterialTheme.typography.bodyMedium)
                 Text("• Only download content you have the right to save.", style = MaterialTheme.typography.bodyMedium)
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-        OutlinedButton(
-            onClick = { confirmLogout = true },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Log out", color = MaterialTheme.colorScheme.error)
-        }
         Text(
-            "VidGrab $appVersion • ${scopeContext.packageName}",
+            "VidGrab $appVersion • $packageName",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.fillMaxWidth()

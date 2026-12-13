@@ -37,7 +37,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.vidgrab.app.VidGrabApp
 import com.vidgrab.app.data.DatabaseHelper
-import com.vidgrab.app.data.SessionManager
 import com.vidgrab.app.update.Updater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -60,7 +59,6 @@ class UpdateUiState {
 fun VidGrabRoot(incomingUrl: String?) {
     val context = LocalContext.current
     val db = remember { DatabaseHelper(context) }
-    var currentUser by remember { mutableStateOf(SessionManager.getUser(context)) }
     var tab by remember { mutableStateOf(0) }
     var historyRefresh by remember { mutableIntStateOf(0) }
     val downloadState = remember { DownloadUiState() }
@@ -150,14 +148,9 @@ fun VidGrabRoot(incomingUrl: String?) {
         Updater.install(context, file)
     }
 
-    // Silent update check once per launch (only when logged in).
-    LaunchedEffect(currentUser) {
-        if (currentUser != null) checkForUpdates(manual = false)
-    }
-
-    if (currentUser == null) {
-        AuthHost(db = db) { name -> currentUser = name }
-        return
+    // Silent update check once per launch.
+    LaunchedEffect(Unit) {
+        checkForUpdates(manual = false)
     }
 
     if (updateState.showUpdateDialog && updateState.available != null) {
@@ -261,24 +254,18 @@ fun VidGrabRoot(incomingUrl: String?) {
             when (tab) {
                 0 -> DownloadScreen(
                     db = db,
-                    username = currentUser!!,
                     appScope = app.appScope,
                     state = downloadState,
                     initialUrl = incomingUrl,
                     onHistoryChanged = { historyRefresh++ }
                 )
-                1 -> HistoryScreen(db = db, username = currentUser!!, refreshTick = historyRefresh)
+                1 -> HistoryScreen(db = db, refreshTick = historyRefresh)
                 else -> SettingsScreen(
-                    username = currentUser!!,
                     updateMessage = updateState.message,
                     checkingUpdate = updateState.checking,
                     onCheckUpdate = { checkForUpdates(manual = true) },
                     appVersion = appVersion,
-                    onLogout = {
-                        SessionManager.clear(context)
-                        currentUser = null
-                        tab = 0
-                    }
+                    packageName = context.packageName
                 )
             }
         }

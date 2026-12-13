@@ -14,7 +14,7 @@ Jetpack Compose. Downloads are extracted on-device (no third-party server):
 
 - Paste link (or use **Share** from the YouTube/TikTok/Facebook app)
 - Quality / format picker — video, HD video+audio, and audio-only options
-- Local accounts (register / log in) with per-user download history
+- Download history stored locally on the phone (no account needed)
 - Download progress with notifications, saved to `Movies/VidGrab`
 - **In-app auto-updater** — checks GitHub Releases on launch, downloads the
   new APK, and installs it from inside the app (Settings → Check for updates

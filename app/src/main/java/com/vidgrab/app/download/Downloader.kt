@@ -41,7 +41,6 @@ class Downloader(private val context: Context) {
     suspend fun download(
         info: VideoInfo,
         format: FormatOption,
-        username: String,
         onProgress: (Float?, String) -> Unit
     ): HistoryItem = withContext(Dispatchers.IO) {
         val notifId = (System.currentTimeMillis() and 0xFFFF).toInt() + 1000
@@ -89,7 +88,6 @@ class Downloader(private val context: Context) {
 
             notifyComplete(notifId, info.title, uri)
             HistoryItem(
-                username = username,
                 platform = info.platform,
                 title = info.title,
                 sourceUrl = info.sourceUrl,

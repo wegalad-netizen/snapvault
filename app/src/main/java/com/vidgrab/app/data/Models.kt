@@ -36,7 +36,6 @@ data class VideoInfo(
 
 data class HistoryItem(
     val id: Long = 0,
-    val username: String,
     val platform: Platform,
     val title: String,
     val sourceUrl: String,
