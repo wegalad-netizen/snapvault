@@ -76,6 +76,7 @@ fun VidGrabRoot(
     var tab by remember { mutableStateOf(0) }
     var playingUri by remember { mutableStateOf<String?>(null) }
     var playingTitle by remember { mutableStateOf("") }
+    var playingSourceUrl by remember { mutableStateOf<String?>(null) }
     var historyRefresh by remember { mutableIntStateOf(0) }
     val downloadState = DownloadHub.state
     val updateState = remember { UpdateUiState() }
@@ -311,6 +312,7 @@ fun VidGrabRoot(
             PlayerScreen(
                 uriString = activePlayerUri,
                 title = playingTitle,
+                sourceUrl = playingSourceUrl,
                 onBack = { playingUri = null }
             )
         } else {
@@ -329,13 +331,15 @@ fun VidGrabRoot(
                 1 -> LibraryScreen(onPlay = { file ->
                     playingUri = file.uri
                     playingTitle = file.name
+                    playingSourceUrl = null
                 })
                 2 -> HistoryScreen(
                     db = db,
                     refreshTick = historyRefresh,
-                    onPlayVideo = { uri, title ->
+                    onPlayVideo = { uri, title, source ->
                         playingUri = uri
                         playingTitle = title
+                        playingSourceUrl = source
                     }
                 )
                 else -> SettingsScreen(

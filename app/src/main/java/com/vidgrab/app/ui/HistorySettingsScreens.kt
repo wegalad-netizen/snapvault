@@ -70,7 +70,7 @@ private fun StatRow(label: String, value: String) {
 fun HistoryScreen(
     db: DatabaseHelper,
     refreshTick: Int,
-    onPlayVideo: (uri: String, title: String) -> Unit
+    onPlayVideo: (uri: String, title: String, sourceUrl: String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -175,7 +175,7 @@ fun HistoryScreen(
                                             val isAudioOnly = item.formatLabel.contains("Audio only")
                                             TextButton(onClick = {
                                                 if (isAudioOnly) openDownloadedFile(context, uri)
-                                                else onPlayVideo(uri, item.title)
+                                                else onPlayVideo(uri, item.title, item.sourceUrl)
                                             }) { Text(if (isAudioOnly) "Open" else "Play") }
                                         }
                                         TextButton(onClick = {

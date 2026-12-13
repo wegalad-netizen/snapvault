@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,21 +22,28 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,8 +63,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.vidgrab.app.data.LibraryMeta
+import com.vidgrab.app.data.LibraryMetaStore
 import com.vidgrab.app.data.formatDuration
 import com.vidgrab.app.data.formatSize
+import com.vidgrab.app.download.ClipExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -88,6 +99,20 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
     var renameText by remember { mutableStateOf("") }
     var searchText by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(LibrarySort.NEWEST) }
+    var metas by remember { mutableStateOf<Map<String, LibraryMeta>>(emptyMap()) }
+    var selectedProject by remember { mutableStateOf("All") }
+    var metaTarget by remember { mutableStateOf<LibraryFile?>(null) }
+    var projectText by remember { mutableStateOf("") }
+    var notesText by remember { mutableStateOf("") }
+    var trimTarget by remember { mutableStateOf<LibraryFile?>(null) }
+    var trimStart by remember { mutableStateOf("0") }
+    var trimEnd by remember { mutableStateOf("") }
+    var trimMode by remember { mutableStateOf("Video clip") }
+    var exportingStatus by remember { mutableStateOf<String?>(null) }
+
+    val projects = remember(metas) {
+        metas.values.map { it.project }.filter { it.isNotBlank() }.distinct().sorted()
+    }
 
     val duplicateKeys = remember(files) {
         files.groupingBy { "${it.name.lowercase()}|${it.sizeBytes}" }.eachCount()
@@ -95,6 +120,14 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
     }
     val visibleFiles = files
         .filter { searchText.isBlank() || it.name.contains(searchText, ignoreCase = true) }
+        .filter { file ->
+            val meta = metas[file.uri]
+            when (selectedProject) {
+                "All" -> true
+                "Favorites" -> meta?.favorite == true
+                else -> meta?.project == selectedProject
+            }
+        }
         .sortedWith(when (sortMode) {
             LibrarySort.NEWEST -> compareByDescending { it.dateAddedMs }
             LibrarySort.OLDEST -> compareBy { it.dateAddedMs }
@@ -108,7 +141,31 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
         scope.launch {
             val loaded = withContext(Dispatchers.IO) { loadLibraryFiles(context) }
             files = loaded
+            metas = withContext(Dispatchers.IO) {
+                LibraryMetaStore.loadAll(context, loaded.map { it.uri })
+            }
             loading = false
+        }
+    }
+
+    fun startExport(file: LibraryFile, mode: String, startMs: Long, endMs: Long) {
+        exportingStatus = "Preparing…"
+        scope.launch {
+            try {
+                val base = file.name.substringBeforeLast('.')
+                val sourceUri = Uri.parse(file.uri)
+                when (mode) {
+                    "Audio (WAV)" -> ClipExporter.extractAudio(context, sourceUri, base, wav = true, startMs = startMs, endMs = endMs) { msg -> exportingStatus = msg }
+                    "Audio (M4A)" -> ClipExporter.extractAudio(context, sourceUri, base, wav = false, startMs = startMs, endMs = endMs) { msg -> exportingStatus = msg }
+                    else -> ClipExporter.trimVideo(context, sourceUri, base, startMs, endMs) { msg -> exportingStatus = msg }
+                }
+                exportingStatus = null
+                context.showToast("Saved to SnapVault folder")
+                reload()
+            } catch (e: Exception) {
+                exportingStatus = null
+                context.showToast("Export failed: ${e.message ?: "error"}")
+            }
         }
     }
 
@@ -191,6 +248,107 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
         )
     }
 
+    metaTarget?.let { target ->
+        val current = metas[target.uri] ?: LibraryMeta()
+        AlertDialog(
+            onDismissRequest = { metaTarget = null },
+            title = { Text("Project & notes") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(target.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    OutlinedTextField(
+                        value = projectText,
+                        onValueChange = { projectText = it },
+                        label = { Text("Project / character / show") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = notesText,
+                        onValueChange = { notesText = it },
+                        label = { Text("Notes") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val updated = LibraryMeta(projectText.trim(), notesText.trim(), current.favorite)
+                    LibraryMetaStore.save(context, target.uri, updated)
+                    metas = metas + (target.uri to updated)
+                    metaTarget = null
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { metaTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    trimTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { trimTarget = null },
+            title = { Text("Trim / export clip") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(target.name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    OutlinedTextField(
+                        value = trimStart,
+                        onValueChange = { trimStart = it },
+                        label = { Text("Start (seconds)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = trimEnd,
+                        onValueChange = { trimEnd = it },
+                        label = { Text("End (seconds, blank = to the end)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("Export as:", style = MaterialTheme.typography.labelLarge)
+                    listOf("Video clip", "Audio (M4A)", "Audio (WAV)").forEach { mode ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = trimMode == mode, onClick = { trimMode = mode })
+                            Text(mode)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val startMs = ((trimStart.toDoubleOrNull() ?: 0.0) * 1000).toLong().coerceAtLeast(0)
+                    val endMs = trimEnd.toDoubleOrNull()?.let { (it * 1000).toLong() } ?: Long.MAX_VALUE
+                    val mode = trimMode
+                    trimTarget = null
+                    startExport(target, mode, startMs, endMs)
+                }) { Text("Export") }
+            },
+            dismissButton = {
+                TextButton(onClick = { trimTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (exportingStatus != null) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Exporting…") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.width(12.dp))
+                    Text(exportingStatus!!)
+                }
+            },
+            confirmButton = { }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -232,6 +390,23 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                             color = if (sortMode == option) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = if (sortMode == option) FontWeight.Bold else FontWeight.Normal,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val chipOptions = listOf("All", "Favorites") + projects
+                chipOptions.forEach { option ->
+                    TextButton(onClick = { selectedProject = option }) {
+                        Text(
+                            option,
+                            color = if (selectedProject == option) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (selectedProject == option) FontWeight.Bold else FontWeight.Normal,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
@@ -306,6 +481,13 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                                     if (duplicateKeys.contains("${file.name.lowercase()}|${file.sizeBytes}")) {
                                         Text("Duplicate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.SemiBold)
                                     }
+                                    val fileMeta = metas[file.uri]
+                                    if (!fileMeta?.project.isNullOrBlank()) {
+                                        Text(fileMeta!!.project, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                    }
+                                    if (!fileMeta?.notes.isNullOrBlank()) {
+                                        Text(fileMeta!!.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                                    }
                                     Text(file.relativePath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.height(4.dp))
                                     Row {
@@ -317,18 +499,75 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                                         IconButton(onClick = { shareLibraryFile(context, file) }) {
                                             Icon(Icons.Filled.Share, contentDescription = "Share")
                                         }
+                                        val isFav = metas[file.uri]?.favorite == true
                                         IconButton(onClick = {
-                                            renameTarget = file
-                                            renameText = file.name
+                                            val cur = metas[file.uri] ?: LibraryMeta()
+                                            val updated = cur.copy(favorite = !cur.favorite)
+                                            LibraryMetaStore.save(context, file.uri, updated)
+                                            metas = metas + (file.uri to updated)
                                         }) {
-                                            Icon(Icons.Filled.Edit, contentDescription = "Rename")
-                                        }
-                                        IconButton(onClick = { deleteTarget = file }) {
                                             Icon(
-                                                Icons.Filled.Delete,
-                                                contentDescription = "Delete",
-                                                tint = MaterialTheme.colorScheme.error
+                                                if (isFav) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                                contentDescription = "Favorite",
+                                                tint = if (isFav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                        }
+                                        var menuOpen by remember { mutableStateOf(false) }
+                                        Box {
+                                            IconButton(onClick = { menuOpen = true }) {
+                                                Icon(Icons.Filled.MoreVert, contentDescription = "More options")
+                                            }
+                                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Extract audio (M4A)") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        startExport(file, "Audio (M4A)", 0, Long.MAX_VALUE)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Extract audio (WAV)") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        startExport(file, "Audio (WAV)", 0, Long.MAX_VALUE)
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Trim / export clip…") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        trimTarget = file
+                                                        trimStart = "0"
+                                                        trimEnd = ""
+                                                        trimMode = "Video clip"
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Project & notes…") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        metaTarget = file
+                                                        val m = metas[file.uri]
+                                                        projectText = m?.project ?: ""
+                                                        notesText = m?.notes ?: ""
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Rename") },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        renameTarget = file
+                                                        renameText = file.name
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        deleteTarget = file
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }

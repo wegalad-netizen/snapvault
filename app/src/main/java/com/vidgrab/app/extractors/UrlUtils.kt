@@ -3,6 +3,7 @@ package com.vidgrab.app.extractors
 import android.content.Context
 import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.Platform
+import com.vidgrab.app.data.SubtitleTrack
 import com.vidgrab.app.data.VideoInfo
 
 class ExtractionException(message: String) : Exception(message)
