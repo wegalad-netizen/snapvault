@@ -96,7 +96,7 @@ import kotlin.math.roundToInt
 
 data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
 
-private class PlayerHolder {
+class PlayerHolder {
     var player: MediaPlayer? = null
     var takePlayer: MediaPlayer? = null
     var recorder: MediaRecorder? = null

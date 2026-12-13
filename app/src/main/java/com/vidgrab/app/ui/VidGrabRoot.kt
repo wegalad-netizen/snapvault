@@ -77,6 +77,7 @@ fun VidGrabRoot(
     var playingUri by remember { mutableStateOf<String?>(null) }
     var playingTitle by remember { mutableStateOf("") }
     var playingSourceUrl by remember { mutableStateOf<String?>(null) }
+    var editingFile by remember { mutableStateOf<LibraryFile?>(null) }
     var historyRefresh by remember { mutableIntStateOf(0) }
     val downloadState = DownloadHub.state
     val updateState = remember { UpdateUiState() }
@@ -277,7 +278,7 @@ fun VidGrabRoot(
 
     Scaffold(
         bottomBar = {
-            if (playingUri == null) {
+            if (playingUri == null && editingFile == null) {
             NavigationBar {
                 NavigationBarItem(
                     selected = tab == 0,
@@ -308,12 +309,19 @@ fun VidGrabRoot(
         }
     ) { padding ->
         val activePlayerUri = playingUri
+        val activeEditingFile = editingFile
         if (activePlayerUri != null) {
             PlayerScreen(
                 uriString = activePlayerUri,
                 title = playingTitle,
                 sourceUrl = playingSourceUrl,
                 onBack = { playingUri = null }
+            )
+        } else if (activeEditingFile != null) {
+            EditorScreen(
+                fileUri = activeEditingFile.uri,
+                title = activeEditingFile.name,
+                onBack = { editingFile = null }
             )
         } else {
         Column(
@@ -328,11 +336,14 @@ fun VidGrabRoot(
                     initialUrl = incomingUrl,
                     onHistoryChanged = { historyRefresh++ }
                 )
-                1 -> LibraryScreen(onPlay = { file ->
-                    playingUri = file.uri
-                    playingTitle = file.name
-                    playingSourceUrl = null
-                })
+                1 -> LibraryScreen(
+                    onPlay = { file ->
+                        playingUri = file.uri
+                        playingTitle = file.name
+                        playingSourceUrl = null
+                    },
+                    onEdit = { file -> editingFile = file }
+                )
                 2 -> HistoryScreen(
                     db = db,
                     refreshTick = historyRefresh,

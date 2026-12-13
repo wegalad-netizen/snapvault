@@ -88,7 +88,7 @@ data class LibraryFile(
 )
 
 @Composable
-fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
+fun LibraryScreen(onPlay: (LibraryFile) -> Unit, onEdit: (LibraryFile) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -519,6 +519,15 @@ fun LibraryScreen(onPlay: (LibraryFile) -> Unit) {
                                                 Icon(Icons.Filled.MoreVert, contentDescription = "More options")
                                             }
                                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                                if (!file.isAudio) {
+                                                    DropdownMenuItem(
+                                                        text = { Text("Edit video") },
+                                                        onClick = {
+                                                            menuOpen = false
+                                                            onEdit(file)
+                                                        }
+                                                    )
+                                                }
                                                 DropdownMenuItem(
                                                     text = { Text("Extract audio (M4A)") },
                                                     onClick = {
