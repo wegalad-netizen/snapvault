@@ -27,6 +27,25 @@ object Net {
     const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+    /** Short-timeout client for quick best-effort calls (stats, update checks). */
+    val shortClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun fetchTextShort(request: Request): Pair<String, String> {
+        shortClient.newCall(request).execute().use { resp ->
+            val body = resp.body?.string() ?: ""
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code} while fetching ${request.url}")
+            }
+            return resp.request.url.toString() to body
+        }
+    }
+
     fun newRequest(url: String, headers: Map<String, String> = emptyMap()): Request.Builder {
         val b = Request.Builder().url(url)
         for ((k, v) in headers) b.header(k, v)

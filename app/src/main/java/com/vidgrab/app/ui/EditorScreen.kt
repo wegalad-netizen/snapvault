@@ -1,7 +1,9 @@
 package com.vidgrab.app.ui
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.provider.MediaStore
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.MediaMetadataRetriever
@@ -241,6 +243,59 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) startRecording() else context.showToast("Microphone permission denied")
+    }
+
+    fun saveFreezeFrame() {
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, Uri.parse(fileUri))
+                        val bmp = retriever.getFrameAtTime(
+                            positionMs * 1000,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        ) ?: throw IllegalStateException("Could not capture frame")
+                        val values = ContentValues().apply {
+                            put(
+                                MediaStore.Images.Media.DISPLAY_NAME,
+                                "${title.substringBeforeLast('.')} frame ${formatClock(positionMs).replace(":", "-")}.jpg"
+                            )
+                            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                            put(
+                                MediaStore.Images.Media.RELATIVE_PATH,
+                                "${android.os.Environment.DIRECTORY_PICTURES}/SnapVault"
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                put(MediaStore.Images.Media.IS_PENDING, 1)
+                            }
+                        }
+                        val imageUri = context.contentResolver.insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+                        ) ?: throw IllegalStateException("Could not create image file")
+                        try {
+                            context.contentResolver.openOutputStream(imageUri)?.use { out ->
+                                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+                            } ?: throw IllegalStateException("Could not write image")
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val done = ContentValues().apply {
+                                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                                }
+                                runCatching { context.contentResolver.update(imageUri, done, null, null) }
+                            }
+                        } catch (e: Exception) {
+                            runCatching { context.contentResolver.delete(imageUri, null, null) }
+                            throw e
+                        }
+                    } finally {
+                        retriever.release()
+                    }
+                }
+                context.showToast("Frame saved to Pictures/SnapVault")
+            } catch (e: Exception) {
+                context.showToast("Frame save failed: ${e.message ?: "error"}")
+            }
+        }
     }
 
     fun startExport() {
@@ -913,6 +968,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                             commitTrimToSegment()
                         }) { Text("Reset trim") }
                     }
+                    OutlinedButton(onClick = { saveFreezeFrame() }) { Text("Save current frame as image") }
 
                     Text("Clips (segments)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -58,6 +58,7 @@ import com.vidgrab.app.data.DownloadPrefs
 import com.vidgrab.app.data.HistoryItem
 import com.vidgrab.app.data.Platform
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -232,9 +233,12 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) {
         statsScope.launch {
-            myDownloads = runCatching { withContext(Dispatchers.IO) { db.getHistory().size } }.getOrNull()
-            usersCount = runCatching { UserStats.userCount(context) }.getOrNull()
-            githubDownloads = runCatching { UserStats.githubDownloads() }.getOrNull()
+            val myDeferred = async { runCatching { withContext(Dispatchers.IO) { db.getHistory().size } }.getOrNull() }
+            val usersDeferred = async { runCatching { UserStats.userCount(context) }.getOrNull() }
+            val downloadsDeferred = async { runCatching { UserStats.githubDownloads() }.getOrNull() }
+            myDownloads = myDeferred.await()
+            usersCount = usersDeferred.await()
+            githubDownloads = downloadsDeferred.await()
         }
     }
 

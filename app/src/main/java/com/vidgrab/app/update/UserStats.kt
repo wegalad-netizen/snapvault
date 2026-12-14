@@ -31,7 +31,9 @@ object UserStats {
             } else {
                 "https://abacus.jasoncameron.dev/info/$NAMESPACE/$COUNTER_KEY"
             }
-            val (_, body) = Net.getText(endpoint, headers)
+            val (_, body) = Net.fetchTextShort(
+                Net.newRequest(endpoint, headers).get().build()
+            )
             val value = JSONObject(body).optLong("value", -1L)
             if (value >= 0) {
                 prefs.edit()
@@ -53,9 +55,11 @@ object UserStats {
                 "User-Agent" to "SnapVault",
                 "Accept" to "application/vnd.github+json"
             )
-            val (_, body) = Net.getText(
-                "https://api.github.com/repos/wegalad-netizen/snapvault/releases?per_page=100",
-                headers
+            val (_, body) = Net.fetchTextShort(
+                Net.newRequest(
+                    "https://api.github.com/repos/wegalad-netizen/snapvault/releases?per_page=100",
+                    headers
+                ).get().build()
             )
             val releases = JSONArray(body)
             var total = 0L
