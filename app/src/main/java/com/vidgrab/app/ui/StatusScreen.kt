@@ -612,9 +612,11 @@ private fun openStatusImage(context: Context, file: StatusFile) {
 private fun statusRoots(context: Context): List<File> {
     val ext = Environment.getExternalStorageDirectory()
     val roots = mutableListOf<File>()
-    for (pkg in listOf("com.whatsapp", "com.whatsapp.wpp", "com.gbwhatsapp")) {
-        for (suffix in listOf(".Status", ".Statuses", "Status", "Statuses")) {
-            roots.add(File(ext, "Android/media/$pkg/WhatsApp/Media/$suffix"))
+    for (pkg in listOf("com.whatsapp", "com.whatsapp.wpp", "com.whatsapp.w4b", "com.gbwhatsapp")) {
+        for (folder in listOf("WhatsApp", "WhatsApp Business")) {
+            for (suffix in listOf(".Status", ".Statuses", "Status", "Statuses")) {
+                roots.add(File(ext, "Android/media/$pkg/$folder/Media/$suffix"))
+            }
         }
     }
     for (base in listOf("WhatsApp", "WhatsApp Business")) {
