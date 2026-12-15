@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
@@ -297,12 +298,18 @@ fun VidGrabRoot(
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2 },
-                    icon = { Icon(Icons.Filled.History, contentDescription = "History") },
-                    label = { Text("History") }
+                    icon = { Icon(Icons.Filled.Chat, contentDescription = "WhatsApp Status") },
+                    label = { Text("Status") }
                 )
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
+                    icon = { Icon(Icons.Filled.History, contentDescription = "History") },
+                    label = { Text("History") }
+                )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
                     icon = { Icon(Icons.Filled.Settings, contentDescription = "Settings") },
                     label = { Text("Settings") }
                 )
@@ -357,7 +364,12 @@ fun VidGrabRoot(
                     },
                     onEdit = { file -> editingFile = file }
                 )
-                2 -> HistoryScreen(
+                2 -> StatusScreen(onPlayVideo = { uri, title ->
+                    playingUri = uri
+                    playingTitle = title
+                    playingSourceUrl = null
+                })
+                3 -> HistoryScreen(
                     db = db,
                     refreshTick = historyRefresh,
                     onPlayVideo = { uri, title, source ->
