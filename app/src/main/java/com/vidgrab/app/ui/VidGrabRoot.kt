@@ -364,11 +364,7 @@ fun VidGrabRoot(
                     },
                     onEdit = { file -> editingFile = file }
                 )
-                2 -> StatusScreen(onPlayVideo = { uri, title ->
-                    playingUri = uri
-                    playingTitle = title
-                    playingSourceUrl = null
-                })
+                2 -> StatusScreen()
                 3 -> HistoryScreen(
                     db = db,
                     refreshTick = historyRefresh,

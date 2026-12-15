@@ -10,13 +10,17 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,9 +29,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
@@ -42,6 +50,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +75,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.vidgrab.app.data.formatSize
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -77,7 +92,7 @@ data class StatusFile(
 )
 
 @Composable
-fun StatusScreen(onPlayVideo: (uriString: String, title: String) -> Unit) {
+fun StatusScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -87,6 +102,8 @@ fun StatusScreen(onPlayVideo: (uriString: String, title: String) -> Unit) {
     var loading by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var savingPath by remember { mutableStateOf<String?>(null) }
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    val storyVideoHolder = remember { StatusVideoHolder() }
 
     fun reload() {
         if (!hasAllFilesAccess(context)) {
@@ -164,6 +181,7 @@ fun StatusScreen(onPlayVideo: (uriString: String, title: String) -> Unit) {
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -254,18 +272,12 @@ fun StatusScreen(onPlayVideo: (uriString: String, title: String) -> Unit) {
             }
             else -> {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxSize()) {
-                    items(statuses, key = { it.path }) { file ->
+                    itemsIndexed(statuses, key = { _, f -> f.path }) { index, file ->
                         val isSaved = "${file.name}|${file.sizeBytes}" in savedKeys
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    if (file.isVideo) {
-                                        onPlayVideo(Uri.fromFile(File(file.path)).toString(), file.name)
-                                    } else {
-                                        openStatusImage(context, file)
-                                    }
-                                }
+                                .clickable { viewerIndex = index }
                         ) {
                             Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(
@@ -340,6 +352,219 @@ fun StatusScreen(onPlayVideo: (uriString: String, title: String) -> Unit) {
                 }
             }
         }
+    }
+
+        // WhatsApp-style story viewer overlay
+        viewerIndex?.let { startIndex ->
+            var storyIndex by remember(startIndex) { mutableIntStateOf(startIndex.coerceIn(0, (statuses.lastIndex).coerceAtLeast(0))) }
+            val currentFile = statuses.getOrNull(storyIndex)
+            var storyProgress by remember(storyIndex) { mutableFloatStateOf(0f) }
+
+            BackHandler { viewerIndex = null }
+
+            LaunchedEffect(storyIndex) {
+                val file = statuses.getOrNull(storyIndex) ?: return@LaunchedEffect
+                if (!file.isVideo) {
+                    storyProgress = 0f
+                    while (storyProgress < 1f) {
+                        delay(100)
+                        storyProgress += 0.02f
+                    }
+                    if (storyIndex < statuses.lastIndex) storyIndex++ else viewerIndex = null
+                }
+            }
+
+            LaunchedEffect(storyIndex) {
+                val file = statuses.getOrNull(storyIndex) ?: return@LaunchedEffect
+                if (file.isVideo) {
+                    while (true) {
+                        val view = storyVideoHolder.view
+                        if (view != null) {
+                            runCatching {
+                                val dur = view.duration.toLong()
+                                if (dur > 0) {
+                                    storyProgress = (view.currentPosition.toFloat() / dur).coerceIn(0f, 1f)
+                                }
+                            }
+                        }
+                        delay(200)
+                    }
+                }
+            }
+
+            if (currentFile != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .pointerInput(storyIndex) {
+                            detectVerticalDragGestures { change, dragAmount ->
+                                if (dragAmount > 60f) {
+                                    change.consume()
+                                    viewerIndex = null
+                                }
+                            }
+                        }
+                ) {
+                    key(currentFile.path) {
+                        if (currentFile.isVideo) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    VideoView(ctx).apply {
+                                        storyVideoHolder.view = this
+                                        setVideoURI(Uri.fromFile(File(currentFile.path)))
+                                        setOnPreparedListener { start() }
+                                        setOnCompletionListener {
+                                            if (storyIndex < statuses.lastIndex) storyIndex++ else viewerIndex = null
+                                        }
+                                        setOnErrorListener { _, _, _ ->
+                                            if (storyIndex < statuses.lastIndex) storyIndex++
+                                            true
+                                        }
+                                    }
+                                },
+                                onRelease = { runCatching { it.stopPlayback() } },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(Uri.fromFile(File(currentFile.path)))
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = currentFile.name,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    // Tap zones: left = previous, right = next (like WhatsApp stories)
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight()
+                                .clickable { if (storyIndex > 0) storyIndex-- }
+                        )
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight()
+                                .clickable {
+                                    if (storyIndex < statuses.lastIndex) storyIndex++ else viewerIndex = null
+                                }
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            statuses.forEachIndexed { idx, _ ->
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .height(4.dp)
+                                        .background(Color.White.copy(alpha = 0.35f), RoundedCornerShape(2.dp))
+                                ) {
+                                    if (idx < storyIndex) {
+                                        Box(Modifier.fillMaxSize().background(Color.White, RoundedCornerShape(2.dp)))
+                                    } else if (idx == storyIndex) {
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth(storyProgress.coerceIn(0f, 1f))
+                                                .fillMaxHeight()
+                                                .background(Color.White, RoundedCornerShape(2.dp))
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(Color(0xFF25D366), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("W", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "WhatsApp Status",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    "${currentFile.name} • ${formatDate(currentFile.modifiedMs)}",
+                                    color = Color.White.copy(alpha = 0.8f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { viewerIndex = null }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Close viewer", tint = Color.White)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            if ("${currentFile.name}|${currentFile.sizeBytes}" in savedKeys) "Saved ✓" else "",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Row {
+                            IconButton(
+                                onClick = { saveOne(currentFile) },
+                                enabled = savingPath == null
+                            ) {
+                                if (savingPath == currentFile.path) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White)
+                                } else {
+                                    Icon(Icons.Filled.Download, contentDescription = "Save status", tint = Color.White)
+                                }
+                            }
+                            IconButton(onClick = { shareStatusFile(context, currentFile) }) {
+                                Icon(Icons.Filled.Share, contentDescription = "Share status", tint = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private class StatusVideoHolder {
+    var view: VideoView? = null
+}
+
+private fun shareStatusFile(context: Context, file: StatusFile) {
+    val uri = Uri.fromFile(File(file.path))
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = file.mimeType.ifBlank { if (file.isVideo) "video/*" else "image/*" }
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(Intent.createChooser(intent, "Share status"))
+    } catch (e: Exception) {
+        context.showToast("No app available to share this file")
     }
 }
 
