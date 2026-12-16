@@ -120,7 +120,7 @@ object WebViewFallback {
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.setGeolocationEnabled(false)
-            settings.mixedContentMode = android.webkit.WebSettings.MIX_CONTENT_MODE_NEVER_ALLOW
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
     }
 

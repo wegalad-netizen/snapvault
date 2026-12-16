@@ -517,9 +517,7 @@ object ClipExporter {
             muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val outVideo = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
             val outAudio = if (audioTrack >= 0) muxer.addTrack(audioExtractor.getTrackFormat(audioTrack)) else -1
-            val subFormat = MediaFormat.createSubtitleFormat("text/mp4").apply {
-                setString(MediaFormat.KEY_LANGUAGE, "en")
-            }
+            val subFormat = MediaFormat.createSubtitleFormat("text/mp4", "en")
             val outSub = muxer.addTrack(subFormat)
             muxer.start()
             videoExtractor.selectTrack(videoTrack)
