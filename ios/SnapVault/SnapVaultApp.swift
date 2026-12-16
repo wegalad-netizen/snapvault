@@ -932,6 +932,80 @@ enum Downloader {
         }
     }
 
+    static func exportEdited(sourceURL: URL, baseName: String, trimStart: Double, trimEnd: Double,
+                             voiceURL: URL?, voiceOffset: Double, musicURL: URL?, musicOffset: Double,
+                             origGain: Float, voiceGain: Float) async throws -> URL {
+        let asset = AVURLAsset(url: sourceURL)
+        let composition = AVMutableComposition()
+        let range = CMTimeRange(
+            start: CMTime(seconds: max(0, trimStart), preferredTimescale: 600),
+            duration: CMTime(seconds: max(0, trimEnd - trimStart), preferredTimescale: 600)
+        )
+        guard let vTrack = asset.tracks(withMediaType: .video).first,
+              let cv = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw exMsg("No video track in that file")
+        }
+        try cv.insertTimeRange(range, of: vTrack, at: .zero)
+
+        var mixParams: [AVMutableAudioMixInputParameters] = []
+        func addAudioTrack(url: URL, sourceStart: Double, duration: Double, at: Double, volume: Float) {
+            let a = AVURLAsset(url: url)
+            guard let src = a.tracks(withMediaType: .audio).first,
+                  let ct = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return }
+            let srcRange = CMTimeRange(
+                start: CMTime(seconds: max(0, sourceStart), preferredTimescale: 600),
+                duration: CMTime(seconds: max(0, duration), preferredTimescale: 600)
+            )
+            try? ct.insertTimeRange(srcRange, of: src, at: CMTime(seconds: max(0, at), preferredTimescale: 600))
+            let p = AVMutableAudioMixInputParameters(track: ct)
+            p.setVolume(volume, at: .zero)
+            mixParams.append(p)
+        }
+        if let oa = asset.tracks(withMediaType: .audio).first,
+           let ct = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            try? ct.insertTimeRange(range, of: oa, at: .zero)
+            let p = AVMutableAudioMixInputParameters(track: ct)
+            p.setVolume(origGain, at: .zero)
+            mixParams.append(p)
+        }
+        if let voiceURL = voiceURL {
+            let vDur = AVURLAsset(url: voiceURL).duration.seconds
+            let segStart = max(voiceOffset, trimStart)
+            let segEnd = min(voiceOffset + vDur, trimEnd)
+            if segEnd > segStart {
+                addAudioTrack(url: voiceURL, sourceStart: segStart - voiceOffset,
+                              duration: segEnd - segStart, at: segStart - trimStart, volume: voiceGain)
+            }
+        }
+        if let musicURL = musicURL {
+            let mDur = AVURLAsset(url: musicURL).duration.seconds
+            let segStart = max(musicOffset, trimStart)
+            let segEnd = min(musicOffset + mDur, trimEnd)
+            if segEnd > segStart {
+                addAudioTrack(url: musicURL, sourceStart: segStart - musicOffset,
+                              duration: segEnd - segStart, at: segStart - trimStart, volume: 0.7)
+            }
+        }
+        let audioMix = AVMutableAudioMix()
+        audioMix.inputParameters = mixParams
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: "AVAssetPresetHighestQuality") else {
+            throw exMsg("Could not create exporter on this device")
+        }
+        let out = uniqueURL(in: libraryDirectory(), fileName: sanitizeFileName(baseName) + " (edited).mp4")
+        exporter.outputURL = out
+        exporter.outputFileType = AVFileType.mp4
+        exporter.audioMix = audioMix
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            exporter.exportAsynchronously {
+                cont.resume()
+            }
+        }
+        guard exporter.status == .completed else {
+            throw exMsg("Export failed: \(exporter.error?.localizedDescription ?? "unknown")")
+        }
+        return out
+    }
+
     /// Returns (fileName, finalURL). Progress is textual (URLSession download has its own limits here).
     static func download(info: VideoInfo, format: FormatOption, includeSound: Bool = true,
                          progress: @escaping (String) -> Void) async throws -> (String, URL) {
@@ -1052,10 +1126,11 @@ final class HistoryStore: ObservableObject {
 // MARK: - Player
 
 struct PlayerView: UIViewControllerRepresentable {
-    let url: URL
+    let player: AVPlayer
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let vc = AVPlayerViewController()
-        vc.player = AVPlayer(url: url)
+        vc.player = player
+        vc.showsPlaybackControls = false
         return vc
     }
     func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {}
@@ -1065,10 +1140,61 @@ struct PlayerScreen: View {
     let url: URL
     let title: String
     @Environment(\.dismiss) var dismiss
+    @State private var player: AVPlayer? = nil
+    @State private var isPlaying = false
+    @State private var loopA: Double? = nil
+    @State private var loopB: Double? = nil
+    @State private var loopEnabled = false
+    @State private var speed: Float = 1
+    @State private var timeObserver: Any? = nil
+
+    func togglePlay() {
+        guard let player = player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.rate = speed
+            isPlaying = true
+        }
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
-            PlayerView(url: url).ignoresSafeArea()
+            VStack {
+                if let player = player {
+                    PlayerView(player: player)
+                        .ignoresSafeArea(edges: .top)
+                }
+                HStack {
+                    Button(action: {
+                        if let a = loopA { Text("A \(formatDuration(Int(a)))") } else { Text("Set A") }
+                    }) { Text(loopA.map { "A \(formatDuration(Int($0)))" } ?? "Set A") }
+                    Button(action: togglePlay) {
+                        Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                            .font(.largeTitle)
+                            .foregroundColor(.white)
+                    }
+                    Button(action: {
+                        loopB = player?.currentTime().seconds
+                    }) { Text(loopB.map { "B \(formatDuration(Int($0)))" } ?? "Set B") }
+                }
+                Toggle("Loop A-B", isOn: $loopEnabled)
+                    .foregroundColor(.white)
+                    .disabled(loopA == nil || loopB == nil)
+                Picker("Speed", selection: $speed) {
+                    Text("0.5x").tag(Float(0.5))
+                    Text("1x").tag(Float(1))
+                    Text("1.5x").tag(Float(1.5))
+                    Text("2x").tag(Float(2))
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: speed) { newSpeed in
+                    if isPlaying { player?.rate = newSpeed }
+                }
+                Spacer()
+            }
             HStack {
                 Button(action: { dismiss() }) {
                     Image(systemName: "xmark.circle.fill")
@@ -1082,6 +1208,29 @@ struct PlayerScreen: View {
                 Spacer()
             }
             .padding()
+        }
+        .onAppear {
+            if player == nil {
+                let p = AVPlayer(url: url)
+                player = p
+                p.rate = speed
+                isPlaying = true
+            }
+            if let player = player, timeObserver == nil {
+                let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+                timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+                    if loopEnabled, let a = loopA, let b = loopB, time.seconds >= b {
+                        player.seek(to: CMTime(seconds: a, preferredTimescale: 600))
+                        player.rate = speed
+                    }
+                }
+            }
+        }
+        .onDisappear {
+            if let player = player, let token = timeObserver {
+                player.removeTimeObserver(token)
+            }
+            player?.pause()
         }
     }
 }
@@ -1112,6 +1261,7 @@ func makeThumbnail(for url: URL) async -> UIImage? {
 struct LibraryRow: View {
     let item: LibraryItem
     var onPlay: () -> Void
+    var onEdit: () -> Void
     @State private var thumb: UIImage? = nil
     @State private var showShare = false
     @State private var confirmDelete = false
@@ -1144,6 +1294,11 @@ struct LibraryRow: View {
                 HStack(spacing: 8) {
                     Button(action: onPlay) {
                         Label("Play", systemImage: "play.circle.fill")
+                    }
+                    if !item.isAudio {
+                        Button(action: onEdit) {
+                            Label("Edit", systemImage: "slider.horizontal.3")
+                        }
                     }
                     Button(action: { showShare = true }) {
                         Label("Share", systemImage: "square.and.arrow.up")
@@ -1236,7 +1391,7 @@ struct DownloadView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Download video").font(.title2).bold()
@@ -1383,6 +1538,7 @@ struct LibraryView: View {
     var onPlay: (LibraryItem) -> Void
     @State private var items: [LibraryItem] = []
     @State private var loading = true
+    @State private var editingItem: LibraryItem? = nil
 
     func reload() {
         loading = true
@@ -1409,7 +1565,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Group {
                 if loading {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1435,7 +1591,7 @@ struct LibraryView: View {
                                 } else {
                                     onPlay(item)
                                 }
-                            }, items: $items)
+                            }, onEdit: { editingItem = item }, items: $items)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                         }
@@ -1450,6 +1606,209 @@ struct LibraryView: View {
                 }
             }
             .onAppear { reload() }
+            .sheet(item: $editingItem) { item in
+                EditorView(item: item, audioItems: items.filter { $0.isAudio }) { editingItem = nil }
+            }
+        }
+    }
+}
+
+struct EditorView: View {
+    let item: LibraryItem
+    let audioItems: [LibraryItem]
+    var onClose: () -> Void
+    @State private var player: AVPlayer? = nil
+    @State private var durationSec: Double = 0
+    @State private var trimStart: Double = 0
+    @State private var trimEnd: Double = 0
+    @State private var origGain: Float = 1
+    @State private var voiceGain: Float = 1
+    @State private var voiceURL: URL? = nil
+    @State private var voiceOffset: Double = 0
+    @State private var musicURL: URL? = nil
+    @State private var musicName: String? = nil
+    @State private var musicOffset: Double = 0
+    @State private var recording = false
+    @State private var recorder: AVAudioRecorder? = nil
+    @State private var statusText = ""
+    @State private var exporting = false
+    @State private var showMusicPicker = false
+    @State private var isPlaying = false
+
+    func togglePlay() {
+        guard let player = player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    func beginRecording() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID().uuidString).m4a")
+        let settings: [String: Any] = [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 44100,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue
+        ]
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default)
+            try AVAudioSession.sharedInstance().setActive(true)
+            let rec = try AVAudioRecorder(url: url, settings: settings)
+            rec.record()
+            recorder = rec
+            voiceURL = url
+            voiceOffset = player?.currentTime().seconds ?? 0
+            recording = true
+        } catch {
+            statusText = "Could not start recording: \(error.localizedDescription)"
+        }
+    }
+
+    func stopRecording() {
+        recorder?.stop()
+        recorder = nil
+        recording = false
+    }
+
+    func startExport() {
+        guard !exporting else { return }
+        exporting = true
+        statusText = "Preparing…"
+        Task {
+            do {
+                _ = try await Downloader.exportEdited(
+                    sourceURL: item.url,
+                    baseName: (item.name as NSString).deletingPathExtension,
+                    trimStart: trimStart,
+                    trimEnd: trimEnd > 0 ? trimEnd : durationSec,
+                    voiceURL: voiceURL,
+                    voiceOffset: voiceOffset,
+                    musicURL: musicURL,
+                    musicOffset: musicOffset,
+                    origGain: origGain,
+                    voiceGain: voiceGain
+                )
+                statusText = "Saved edited video to SnapVault folder"
+            } catch {
+                statusText = "Export failed: \(error.localizedDescription)"
+            }
+            exporting = false
+        }
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let player = player {
+                        VideoPlayer(player: player)
+                            .frame(height: 240)
+                            .clipped()
+                            .cornerRadius(12)
+                    }
+                    HStack {
+                        Button(action: togglePlay) {
+                            Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
+                                .font(.largeTitle)
+                        }
+                        Text("\(formatDuration(Int(trimStart))) – \(formatDuration(Int(trimEnd > 0 ? trimEnd : durationSec))) of \(formatDuration(Int(durationSec)))")
+                            .font(.subheadline).foregroundColor(.secondary)
+                    }
+                    Text("Trim").font(.headline)
+                    Slider(value: $trimStart, in: 0...max(1, durationSec))
+                    Slider(value: $trimEnd, in: 0...max(1, durationSec))
+                    Text("Original volume \(Int(origGain * 100))%")
+                    Slider(value: $origGain, in: 0...1)
+                    Text("Your voice \(Int(voiceGain * 100))%")
+                    Slider(value: $voiceGain, in: 0...1).disabled(voiceURL == nil)
+                    Divider()
+                    Text("Voice-over").font(.headline)
+                    if let voiceURL = voiceURL {
+                        HStack {
+                            Text("Voice take @ \(formatDuration(Int(voiceOffset)))")
+                            Spacer()
+                            Button("Remove") { self.voiceURL = nil }
+                        }
+                    }
+                    if recording {
+                        Button("Stop recording", role: .destructive) { stopRecording() }
+                    } else {
+                        Button("Record voice-over") {
+                            AVAudioSession.sharedInstance().requestRecordPermission { granted in
+                                DispatchQueue.main.async {
+                                    if granted {
+                                        beginRecording()
+                                    } else {
+                                        statusText = "Microphone permission denied"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Divider()
+                    Text("Background music").font(.headline)
+                    if musicURL != nil {
+                        HStack {
+                            Text("\(musicName ?? "Music") @ \(formatDuration(Int(musicOffset)))")
+                            Spacer()
+                            Button("Remove") {
+                                musicURL = nil
+                                musicName = nil
+                            }
+                        }
+                    }
+                    Button("Add music from Library") { showMusicPicker = true }
+                    if !statusText.isEmpty {
+                        Text(statusText).font(.subheadline)
+                    }
+                    if exporting { ProgressView() }
+                    Button(action: startExport) {
+                        Text(exporting ? "Exporting…" : "Export edited video")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(exporting)
+                }
+                .padding()
+            }
+            .navigationTitle("Edit video")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { onClose() }
+                }
+            }
+            .task {
+                let asset = AVURLAsset(url: item.url)
+                let d = asset.duration.seconds
+                if d.isFinite {
+                    durationSec = d
+                    if trimEnd == 0 { trimEnd = d }
+                }
+                if player == nil {
+                    player = AVPlayer(url: item.url)
+                }
+            }
+            .onDisappear {
+                player?.pause()
+                if recording { recorder?.stop() }
+            }
+            .sheet(isPresented: $showMusicPicker) {
+                NavigationView {
+                    List(audioItems) { choice in
+                        Button(choice.name) {
+                            musicURL = choice.url
+                            musicName = choice.name
+                            musicOffset = player?.currentTime().seconds ?? 0
+                            showMusicPicker = false
+                        }
+                    }
+                    .navigationTitle("Add music")
+                }
+            }
         }
     }
 }
@@ -1460,7 +1819,7 @@ struct HistoryView: View {
     @State private var confirmClear = false
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Group {
                 if store.entries.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
@@ -1534,12 +1893,12 @@ struct SettingsView: View {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
     }
     var body: some View {
-        NavigationStack {
+        NavigationView {
             Form {
                 Section(header: Text("About")) {
-                    LabeledContent("App", value: "SnapVault")
-                    LabeledContent("Version", value: version)
-                    LabeledContent("Owner", value: "SEEKER OF TRUTH")
+                    HStack { Text("App"); Spacer(); Text("SnapVault").foregroundColor(.secondary) }
+                    HStack { Text("Version"); Spacer(); Text(version).foregroundColor(.secondary) }
+                    HStack { Text("Owner"); Spacer(); Text("SEEKER OF TRUTH").foregroundColor(.secondary) }
                     Text("SnapVault is a video downloader and voice-actor toolkit: download YouTube, TikTok and Facebook videos, practice lines, record voice-over, trim and export clips — all on-device, no account needed.")
                         .font(.footnote).foregroundColor(.secondary)
                     if let url = URL(string: "https://github.com/wegalad-netizen/snapvault") {
@@ -1550,7 +1909,7 @@ struct SettingsView: View {
                     }
                 }
                 Section(header: Text("Stats")) {
-                    LabeledContent("Users", value: userCountText)
+                    HStack { Text("Users"); Spacer(); Text(userCountText).foregroundColor(.secondary) }
                     Text("Unique installs (anonymous, first launch only — no account or personal data).")
                         .font(.footnote).foregroundColor(.secondary)
                 }
@@ -1563,7 +1922,7 @@ struct SettingsView: View {
                     .pickerStyle(.inline)
                 }
                 Section(header: Text("Updates")) {
-                    LabeledContent("App version", value: version)
+                    HStack { Text("App version"); Spacer(); Text(version).foregroundColor(.secondary) }
                     Text("iOS apps are updated through the store or sideload source you installed SnapVault from — there is no self-update on iPhone, unlike Android.")
                         .font(.footnote).foregroundColor(.secondary)
                     if let url = URL(string: "https://github.com/wegalad-netizen/snapvault/releases") {

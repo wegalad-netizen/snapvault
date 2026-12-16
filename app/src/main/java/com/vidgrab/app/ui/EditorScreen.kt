@@ -91,10 +91,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.data.PeaksStore
+import com.vidgrab.app.data.ScriptStore
 import com.vidgrab.app.data.SubtitleStore
 import com.vidgrab.app.data.TakeMeta
 import com.vidgrab.app.data.TakeStore
@@ -134,6 +136,12 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var musicDurationMs by remember { mutableLongStateOf(0L) }
     var subtitleFile by remember { mutableStateOf<File?>(null) }
     var embedSubtitles by remember { mutableStateOf(true) }
+    var burnInText by remember { mutableStateOf(true) }
+    var scriptText by remember { mutableStateOf(ScriptStore.load(context, fileUri)) }
+    var scriptDraft by remember { mutableStateOf("") }
+    var showScriptDialog by remember { mutableStateOf(false) }
+    val scriptScrollState = rememberScrollState()
+    var filterPresetName by remember { mutableStateOf("None") }
     var showMusicPicker by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var exportingStatus by remember { mutableStateOf<String?>(null) }
@@ -312,6 +320,10 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             context.showToast("Voice/music exports use one clip range — remove splits or clear voice/music")
             return
         }
+        if (useSegments && ((subtitleFile != null && burnInText) || filterPresetName != "None")) {
+            context.showToast("Text/filters apply to single-clip exports — remove splits to use them")
+            return
+        }
         val startMs = (trimStartSec * 1000).toLong().coerceAtLeast(0)
         val endMs = if (trimEndSec < 0f) Long.MAX_VALUE else (trimEndSec * 1000).toLong()
         exportingStatus = "Preparing…"
@@ -343,7 +355,9 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         voiceGain = voiceGain,
                         rotationDegrees = rotationDegrees,
                         speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f,
-                        subtitleFile = if (embedSubtitles) subtitleFile else null
+                        subtitleFile = if (embedSubtitles) subtitleFile else null,
+                        burnIn = burnInText && subtitleFile != null,
+                        filterPreset = com.vidgrab.app.download.FilterPreset.LIST.first { it.name == filterPresetName }
                     ) { msg -> exportingStatus = msg }
                 }
                 exportingStatus = null
@@ -386,6 +400,15 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 path = SubtitleStore.pathForSource(context, foundSource)
             }
             path?.let { File(it).takeIf { f -> f.exists() } }
+        }
+    }
+
+    LaunchedEffect(positionMs, isPlaying) {
+        if (isPlaying && scriptText.isNotBlank() && durationMs > 0) {
+            val max = scriptScrollState.maxValue
+            if (max > 0) {
+                scriptScrollState.scrollTo(((positionMs.toFloat() / durationMs.toFloat()) * max).toInt())
+            }
         }
     }
 
@@ -469,6 +492,32 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 }
             }.getOrDefault(0L)
         }
+    }
+
+    if (showScriptDialog) {
+        AlertDialog(
+            onDismissRequest = { showScriptDialog = false },
+            title = { Text("Teleprompter script") },
+            text = {
+                OutlinedTextField(
+                    value = scriptDraft,
+                    onValueChange = { scriptDraft = it },
+                    label = { Text("Paste your lines here") },
+                    minLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    scriptText = scriptDraft.trim()
+                    ScriptStore.save(context, fileUri, scriptText)
+                    showScriptDialog = false
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showScriptDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showMusicPicker) {
@@ -989,6 +1038,29 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                     OutlinedButton(onClick = { saveFreezeFrame() }) { Text("Save current frame as image") }
                     if (subtitleFile != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = burnInText, onCheckedChange = { burnInText = it })
+                            Spacer(Modifier.size(8.dp))
+                            Text("Burn subtitles into video")
+                        }
+                    }
+                    Text("Filter", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        com.vidgrab.app.download.FilterPreset.LIST.forEach { preset ->
+                            val selected = filterPresetName == preset.name
+                            TextButton(onClick = { filterPresetName = preset.name }) {
+                                Text(
+                                    preset.name,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    if (subtitleFile != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Switch(checked = embedSubtitles, onCheckedChange = { embedSubtitles = it })
                             Spacer(Modifier.size(8.dp))
                             Text("Embed subtitles (soft track)")
@@ -1124,6 +1196,41 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                             if (granted) startRecording() else recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }) { Text("Record voice-over") }
+                    }
+
+                    Text("Teleprompter", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    if (scriptText.isBlank()) {
+                        OutlinedButton(onClick = {
+                            scriptDraft = ""
+                            showScriptDialog = true
+                        }) { Text("Add teleprompter script") }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+                                .padding(12.dp)
+                        ) {
+                            Column(modifier = Modifier.verticalScroll(scriptScrollState)) {
+                                Text(scriptText, fontSize = 20.sp, lineHeight = 28.sp)
+                            }
+                        }
+                        Row {
+                            TextButton(onClick = {
+                                scriptDraft = scriptText
+                                showScriptDialog = true
+                            }) { Text("Edit script") }
+                            TextButton(onClick = {
+                                scriptText = ""
+                                ScriptStore.clear(context, fileUri)
+                            }) { Text("Clear script") }
+                        }
+                        Text(
+                            "Scrolls along with playback. Paste your lines, press play, and read along.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 EditorTab.MUSIC -> {

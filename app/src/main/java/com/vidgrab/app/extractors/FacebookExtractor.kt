@@ -151,7 +151,7 @@ object FacebookExtractor {
         )
     }
 
-    private fun extractSrc(html: String, key: String): String? {
+    internal fun extractSrc(html: String, key: String): String? {
         val m = Regex(""""$key":"((?:[^"\\]|\\.)*)"""").find(html) ?: return null
         return unescapeEmbeddedJson(m.groupValues[1]).ifBlank { null }
     }

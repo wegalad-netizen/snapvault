@@ -51,6 +51,9 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.vidgrab.app.data.Backup
 import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.update.UserStats
@@ -230,6 +233,24 @@ fun SettingsScreen(
     var usersCount by remember { mutableStateOf<Long?>(null) }
     var githubDownloads by remember { mutableStateOf<Long?>(null) }
     var myDownloads by remember { mutableStateOf<Int?>(null) }
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            statsScope.launch {
+                try {
+                    val text = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                            ?: throw IllegalStateException("Could not read file")
+                    }
+                    val count = Backup.importBackup(context, text)
+                    context.showToast("Restored $count downloads from backup")
+                } catch (e: Exception) {
+                    context.showToast("Import failed: ${e.message ?: "error"}")
+                }
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         statsScope.launch {
@@ -453,14 +474,47 @@ fun SettingsScreen(
                 if (!updateMessage.isNullOrBlank()) {
                     Text(updateMessage, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                 }
-                Button(onClick = onCheckUpdate, enabled = !checkingUpdate, modifier = Modifier.fillMaxWidth()) {
-                    if (checkingUpdate) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Checking for updates…")
-                    } else {
-                        Text("Check for updates")
+                if (com.vidgrab.app.BuildConfig.UPDATER_ENABLED) {
+                    Button(onClick = onCheckUpdate, enabled = !checkingUpdate, modifier = Modifier.fillMaxWidth()) {
+                        if (checkingUpdate) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Checking for updates…")
+                        } else {
+                            Text("Check for updates")
+                        }
                     }
+                } else {
+                    Text(
+                        "Automatic updates are handled by F-Droid for this build.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Backup & restore", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Export your history, projects, notes, bookmarks, presets and settings to a backup file in Downloads/SnapVault. Cookies are never exported.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        statsScope.launch {
+                            val name = runCatching { Backup.exportToDownloads(context) }.getOrNull()
+                            context.showToast(
+                                if (name != null) "Backup saved to Downloads/SnapVault/$name"
+                                else "Backup failed"
+                            )
+                        }
+                    }) { Text("Export backup") }
+                    OutlinedButton(onClick = {
+                        backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    }) { Text("Import backup") }
                 }
             }
         }

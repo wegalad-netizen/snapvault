@@ -54,6 +54,7 @@ object Updater {
     }
 
     suspend fun checkLatest(context: Context): Release? = withContext(Dispatchers.IO) {
+        if (!com.vidgrab.app.BuildConfig.UPDATER_ENABLED) return@withContext null
         val url = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         val headers = mapOf(
             "User-Agent" to "SnapVault/${localVersion(context)}",

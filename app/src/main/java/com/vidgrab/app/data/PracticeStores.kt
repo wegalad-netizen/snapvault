@@ -190,6 +190,24 @@ object PeaksStore {
     }
 }
 
+object ScriptStore {
+    private const val PREFS = "teleprompter_scripts"
+
+    fun load(context: Context, fileUri: String): String =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(practiceKey(fileUri), "") ?: ""
+
+    fun save(context: Context, fileUri: String, script: String) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(practiceKey(fileUri), script).apply()
+    }
+
+    fun clear(context: Context, fileUri: String) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(practiceKey(fileUri)).apply()
+    }
+}
+
 /** Maps a video's canonical source URL to its downloaded .srt file (in app files). */
 object SubtitleStore {
     private const val PREFS = "subtitle_map"
