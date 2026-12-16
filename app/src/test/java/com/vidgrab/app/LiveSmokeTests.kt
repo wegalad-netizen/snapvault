@@ -41,7 +41,7 @@ class LiveSmokeTests {
         liveEnabled()
         try {
             val info = runBlocking {
-                TikTokExtractor().extract(
+                TikTokExtractor.extract(
                     "https://www.tiktok.com/@bellapoarch/video/6848433270954507525", null
                 )
             }
