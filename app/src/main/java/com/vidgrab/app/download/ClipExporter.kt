@@ -12,7 +12,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.vidgrab.app.data.sanitizeFileName
-import com.vidgrab.app.ui.parseSrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -467,8 +466,38 @@ object ClipExporter {
         }
     }
 
+    private data class SrtCue(val startMs: Long, val endMs: Long, val text: String)
+
+    private fun parseSrtInternal(content: String): List<SrtCue> {
+        val result = mutableListOf<SrtCue>()
+        val blocks = content.replace("\r\n", "\n").split(Regex("\n\\s*\n"))
+        for (block in blocks) {
+            val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            val timeIndex = lines.indexOfFirst { it.contains("-->") }
+            if (timeIndex < 0) continue
+            val times = lines[timeIndex].split("-->").map { it.trim() }
+            if (times.size < 2) continue
+            fun parseTime(raw: String): Long? {
+                val cleaned = raw.replace(".", ",")
+                val parts = cleaned.split(":")
+                if (parts.size < 3) return null
+                val hours = parts[0].toLongOrNull() ?: return null
+                val mins = parts[1].toLongOrNull() ?: return null
+                val secParts = parts[2].split(",")
+                val secs = secParts[0].toLongOrNull() ?: return null
+                val millis = if (secParts.size > 1) secParts[1].padEnd(3, '0').take(3).toLongOrNull() ?: 0 else 0
+                return ((hours * 60 + mins) * 60 + secs) * 1000 + millis
+            }
+            val start = parseTime(times[0]) ?: continue
+            val end = parseTime(times[1]) ?: continue
+            val text = lines.drop(timeIndex + 1).joinToString("\n")
+            if (text.isNotBlank()) result.add(SrtCue(start, end, text))
+        }
+        return result.sortedBy { it.startMs }
+    }
+
     private fun addSubtitleTrack(inputMp4: File, srtFile: File, output: File, trimOffsetMs: Long) {
-        val cues = parseSrt(srtFile.readText())
+        val cues = parseSrtInternal(srtFile.readText())
             .mapNotNull { cue ->
                 val startUs = (cue.startMs - trimOffsetMs).coerceAtLeast(0) * 1000
                 if (cue.endMs - trimOffsetMs <= 0) null else Triple(startUs, cue.text.replace("\n", " "), cue.endMs)
@@ -488,7 +517,7 @@ object ClipExporter {
             muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             val outVideo = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
             val outAudio = if (audioTrack >= 0) muxer.addTrack(audioExtractor.getTrackFormat(audioTrack)) else -1
-            val subFormat = MediaFormat.createSubtitleFormat(MediaFormat.MIMETYPE_SUBTITLES_MP4).apply {
+            val subFormat = MediaFormat.createSubtitleFormat("text/mp4").apply {
                 setString(MediaFormat.KEY_LANGUAGE, "en")
             }
             val outSub = muxer.addTrack(subFormat)
