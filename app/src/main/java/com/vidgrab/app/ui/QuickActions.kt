@@ -41,6 +41,11 @@ object ClipboardDownload {
             val format = info.formats.firstOrNull { it.kind != "Audio" } ?: info.formats.firstOrNull()
                 ?: return@withContext false
             DownloadHub.enqueue(context, info, format, includeSound = true)
+            // Clear the clipboard so the (possibly signed) link doesn't linger there.
+            runCatching {
+                val manager = context.getSystemService(ClipboardManager::class.java)
+                manager?.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+            }
             true
         } catch (e: Exception) {
             false

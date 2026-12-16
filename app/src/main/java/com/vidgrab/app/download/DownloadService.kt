@@ -51,16 +51,22 @@ object QueueStore {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val arr = JSONArray()
         for (q in queue) arr.put(serialize(q))
+        // Signed download URLs are encrypted at rest (Android Keystore), never plaintext prefs.
         prefs.edit()
-            .putString(KEY_QUEUE, arr.toString())
-            .putString(KEY_PAUSED, paused?.let { serialize(it).toString() })
+            .putString(KEY_QUEUE, com.vidgrab.app.data.EncryptedStore.encrypt(context, arr.toString()))
+            .putString(
+                KEY_PAUSED,
+                paused?.let { com.vidgrab.app.data.EncryptedStore.encrypt(context, serialize(it).toString()) }
+            )
             .apply()
     }
 
     fun load(context: Context): Pair<List<QueuedDownload>, QueuedDownload?> {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val queue = mutableListOf<QueuedDownload>()
-        val queueJson = prefs.getString(KEY_QUEUE, null)
+        val queueJson = prefs.getString(KEY_QUEUE, null)?.let {
+            com.vidgrab.app.data.EncryptedStore.decrypt(context, it) ?: it
+        }
         if (!queueJson.isNullOrBlank()) {
             runCatching {
                 val arr = JSONArray(queueJson)
@@ -69,7 +75,8 @@ object QueueStore {
                 }
             }
         }
-        val paused = prefs.getString(KEY_PAUSED, null)?.let { s ->
+        val paused = prefs.getString(KEY_PAUSED, null)?.let { stored ->
+            val s = com.vidgrab.app.data.EncryptedStore.decrypt(context, stored) ?: stored
             runCatching { deserialize(JSONObject(s)) }.getOrNull()
         }
         return queue to paused
@@ -273,14 +280,14 @@ object DownloadHub {
 /** Writes a readable error file to Downloads so failures can be diagnosed without screenshots. */
 object DownloadErrorLog {
     fun write(context: Context, request: QueuedDownload, error: Throwable) {
-        val report = buildString {
+        val report = com.vidgrab.app.CrashReporter.redactUrls(buildString {
             append("SnapVault download error\n")
             append("Time: ${java.util.Date()}\n")
             append("Title: ${request.info.title}\n")
             append("Source: ${request.info.sourceUrl}\n")
             append("Format: ${request.format.label} (${request.format.kind}) includeSound=${request.includeSound}\n\n")
             append(error.stackTraceToString())
-        }
+        })
         runCatching {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, "vidgrab-download-error-${System.currentTimeMillis()}.txt")

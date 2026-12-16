@@ -25,6 +25,53 @@ object DownloadPrefs {
     }
 }
 
+/** AES-GCM encryption at rest backed by an Android Keystore key (shared by cookies + download queue). */
+object EncryptedStore {
+    private const val PREFIX = "enc:v1:"
+    private const val KEY_ALIAS = "snapvault_cookie_key"
+
+    fun isEncrypted(stored: String?): Boolean = stored?.startsWith(PREFIX) == true
+
+    fun encrypt(context: Context, plain: String): String {
+        if (plain.isEmpty()) return ""
+        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return PREFIX + Base64.encodeToString(iv + ct, Base64.NO_WRAP)
+    }
+
+    fun decrypt(context: Context, stored: String): String? {
+        if (!stored.startsWith(PREFIX)) return stored
+        return runCatching {
+            val raw = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
+            if (raw.size <= 12) return null
+            val iv = raw.copyOfRange(0, 12)
+            val ct = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+}
+
 object StatusPrefs {
     private const val PREFS = "snapvault_settings"
     private const val KEY_AUTOSAVE = "wa_autosave_enabled"
@@ -91,23 +138,11 @@ object CookieStore {
         return generator.generateKey()
     }
 
-    private fun encrypt(context: Context, plain: String): String {
-        val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return PREFIX + Base64.encodeToString(iv + ct, Base64.NO_WRAP)
-    }
+    private fun encrypt(context: Context, plain: String): String =
+        EncryptedStore.encrypt(context, plain)
 
-    private fun decrypt(context: Context, stored: String): String {
-        val raw = Base64.decode(stored.removePrefix(PREFIX), Base64.NO_WRAP)
-        if (raw.size <= 12) return ""
-        val iv = raw.copyOfRange(0, 12)
-        val ct = raw.copyOfRange(12, raw.size)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(ct), Charsets.UTF_8)
-    }
+    private fun decrypt(context: Context, stored: String): String =
+        EncryptedStore.decrypt(context, stored) ?: ""
 
     fun hasAny(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

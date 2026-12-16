@@ -115,6 +115,10 @@ object WebViewFallback {
         return WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.databaseEnabled = false
+            settings.saveFormData = false
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
             settings.userAgentString = Net.DESKTOP_UA
             // Hardening: no local-file/content access, no geolocation, no mixed content.
             settings.allowFileAccess = false

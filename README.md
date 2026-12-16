@@ -14,7 +14,7 @@ Owner: **SEEKER OF TRUTH**
 
 ## Download APK
 
-**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v4.1.0.apk
+**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v4.2.0.apk
 
 The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in the file list above, and every build is published on the [Releases page](../../releases).
 
@@ -39,7 +39,7 @@ The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in th
 - Editor **burn-in subtitles + filter presets** via GPU rendering (soft-subtitle fallback), segment splitting with per-clip speed, rotate, custom burned-in text overlays (position/color/size), format crop (9:16/1:1/16:9), and multi-segment export; **teleprompter** in the editor’s Voice tab; settings **backup/restore**; parser regression tests in CI; F-Droid flavor (updater disabled) alongside the GitHub build
 - iOS: editor (trim/voice/music/volume export via compositions), player A-B loop + speed + bookmarks + teleprompter script, iOS 15+ deployment target (iPhone 6s and newer)
 - **Auto-save WhatsApp statuses** hourly in the background (Status tab toggle, WorkManager); **Quick Settings tile + home widget** for one-tap clipboard downloads; editor exports can embed downloaded subtitles as a soft MP4 track
-- Security: cookies encrypted at rest (Android Keystore AES-GCM), HTTPS-only network policy, hardened WebView fallback
+- Security: cookies **and the persisted download queue** (signed URLs) encrypted at rest (Android Keystore AES-GCM), signed URLs redacted from error/crash logs, clipboard cleared after tile/widget downloads, HTTPS-only network policy, hardened WebView fallback — no app lock/PIN by design
 - Download progress with notifications, saved to `Movies/SnapVault`
 - **In-app auto-updater** — checks GitHub Releases on launch, downloads the
   new APK, and installs it from inside the app (Settings → Check for updates

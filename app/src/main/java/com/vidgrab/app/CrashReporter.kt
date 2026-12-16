@@ -23,15 +23,19 @@ object CrashReporter {
         }
     }
 
+    /** Removes paths/query strings from URLs so signed download links never land in log files. */
+    fun redactUrls(text: String): String =
+        Regex("""(https?://[^/\s"']+)(/\S*)?""").replace(text) { m -> m.groupValues[1] + "/…" }
+
     private fun writeReport(context: Context, throwable: Throwable) {
-        val report = buildString {
+        val report = redactUrls(buildString {
             append("SnapVault crash report\n")
             append("Time: ${java.util.Date()}\n")
             append("Version: ${runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
             }.getOrNull()}\n\n")
             append(throwable.stackTraceToString())
-        }
+        })
 
         // 1) App-specific external files (always writable).
         try {
