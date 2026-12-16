@@ -15,6 +15,7 @@ import android.opengl.EGLConfig
 import android.opengl.EGLContext
 import android.opengl.EGLDisplay
 import android.opengl.EGLSurface
+import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.Handler
@@ -27,6 +28,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.vidgrab.app.data.sanitizeFileName
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -1112,8 +1114,8 @@ object ClipExporter {
             GLES20.glGenTextures(2, texIds, 0)
             val sceneTex = texIds[0]
             val textTex = texIds[1]
-            glSetupTexture(GLES20.GL_TEXTURE_EXTERNAL_OES)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_EXTERNAL_OES, sceneTex)
+            glSetupTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES)
+            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, sceneTex)
             surfaceTexture = SurfaceTexture(sceneTex)
             surfaceTexture.setDefaultBufferSize(width, height)
             glUpdateTextTexture(textTex, null, width)
@@ -1146,7 +1148,7 @@ object ClipExporter {
 
             val frameLock = Object()
             var frameAvailable = false
-            surfaceTexture.setOnFrameAvailableListener({ ->
+            surfaceTexture.setOnFrameAvailableListener({ _ ->
                 synchronized(frameLock) {
                     frameAvailable = true
                     (frameLock as java.lang.Object).notify()
@@ -1260,7 +1262,7 @@ object ClipExporter {
                             GLES20.glUniform1f(satLoc, preset.saturation)
                             GLES20.glUniform1f(warmLoc, preset.warmth)
                             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-                            GLES20.glBindTexture(GLES20.GL_TEXTURE_EXTERNAL_OES, sceneTex)
+                            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, sceneTex)
                             GLES20.glUniform1i(sceneLoc, 0)
                             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
                             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textTex)
@@ -1276,12 +1278,9 @@ object ClipExporter {
                             GLES20.glDisableVertexAttribArray(posLoc)
                             GLES20.glDisableVertexAttribArray(texLoc)
                             val outPtsUs = if (speed == 1f) adjUs else (adjUs / speed).toLong()
-                            EGL14.eglPresentationTimeANDROID(eglDisplay, eglSurface, outPtsUs * 1000)
+                            // Surface-input encoders timestamp frames on swap; presentation-time APIs
+                            // (eglPresentationTimeANDROID / releaseInputBuffer) are not in the public SDK.
                             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
-                            val encIn = encoder.dequeueInputBuffer(10_000)
-                            if (encIn >= 0) {
-                                encoder.releaseInputBuffer(encIn, outPtsUs)
-                            }
                             framesRendered++
                         }
                         if (decInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) decoderDone = true

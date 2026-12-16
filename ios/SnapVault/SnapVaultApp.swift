@@ -1870,8 +1870,8 @@ struct HistoryView: View {
             }
             .navigationTitle("History")
             .toolbar {
-                if !store.entries.isEmpty {
-                    ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if !store.entries.isEmpty {
                         Button("Clear all", role: .destructive) { confirmClear = true }
                     }
                 }
