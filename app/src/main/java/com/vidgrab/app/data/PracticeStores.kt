@@ -206,6 +206,15 @@ object ScriptStore {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().remove(practiceKey(fileUri)).apply()
     }
+
+    fun fontScale(context: Context, fileUri: String): Float =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getFloat("font_" + practiceKey(fileUri), 1f)
+
+    fun saveFontScale(context: Context, fileUri: String, scale: Float) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putFloat("font_" + practiceKey(fileUri), scale).apply()
+    }
 }
 
 /** Maps a video's canonical source URL to its downloaded .srt file (in app files). */

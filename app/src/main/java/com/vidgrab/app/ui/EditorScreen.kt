@@ -139,6 +139,8 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var embedSubtitles by remember { mutableStateOf(true) }
     var burnInText by remember { mutableStateOf(true) }
     var scriptText by remember { mutableStateOf(ScriptStore.load(context, fileUri)) }
+    var scriptFontScale by remember { mutableFloatStateOf(ScriptStore.fontScale(context, fileUri)) }
+    var followPlayback by remember { mutableStateOf(true) }
     var scriptDraft by remember { mutableStateOf("") }
     var showScriptDialog by remember { mutableStateOf(false) }
     val scriptScrollState = rememberScrollState()
@@ -430,7 +432,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     }
 
     LaunchedEffect(positionMs, isPlaying) {
-        if (isPlaying && scriptText.isNotBlank() && durationMs > 0) {
+        if (followPlayback && isPlaying && scriptText.isNotBlank() && durationMs > 0) {
             val max = scriptScrollState.maxValue
             if (max > 0) {
                 scriptScrollState.scrollTo(((positionMs.toFloat() / durationMs.toFloat()) * max).toInt())
@@ -1303,9 +1305,23 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                                 .padding(12.dp)
                         ) {
                             Column(modifier = Modifier.verticalScroll(scriptScrollState)) {
-                                Text(scriptText, fontSize = 20.sp, lineHeight = 28.sp)
+                                Text(scriptText, fontSize = (20 * scriptFontScale).sp, lineHeight = (28 * scriptFontScale).sp)
                             }
                         }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = followPlayback, onCheckedChange = { followPlayback = it })
+                            Spacer(Modifier.size(8.dp))
+                            Text("Follow playback")
+                        }
+                        Text("Text size: ${(scriptFontScale * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(
+                            value = scriptFontScale,
+                            onValueChange = { value ->
+                                scriptFontScale = value
+                                ScriptStore.saveFontScale(context, fileUri, value)
+                            },
+                            valueRange = 0.8f..1.8f
+                        )
                         Row {
                             TextButton(onClick = {
                                 scriptDraft = scriptText

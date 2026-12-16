@@ -28,8 +28,8 @@ android {
         applicationId = "com.vidgrab.app"
         minSdk = 29
         targetSdk = 34
-        versionCode = 38
-        versionName = "4.2.0"
+        versionCode = 39
+        versionName = "5.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -76,6 +76,10 @@ android {
         compose = true
         buildConfig = true
     }
+}
+
+tasks.withType<Test> {
+    systemProperty("smoke", project.findProperty("smoke")?.toString() ?: "false")
 }
 
 dependencies {

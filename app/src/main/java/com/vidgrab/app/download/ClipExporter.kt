@@ -822,12 +822,35 @@ object ClipExporter {
                 onProgress("Preparing clip ${index + 1} of ${segments.size}…")
                 val segOut = File(context.cacheDir, "seg_${UUID.randomUUID()}.mp4")
                 val endUs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else endMs * 1000
-                muxFiltered(
-                    input, segOut, startMs * 1000, endUs,
-                    includeVideo = true, includeAudio = true,
-                    rotationDegrees = rotationDegrees,
-                    timeScale = speeds.getOrElse(index) { 1f }
-                )
+                val rawSegVideo = File(context.cacheDir, "segv_${UUID.randomUUID()}.mp4")
+                val segAudio = File(context.cacheDir, "sega_${UUID.randomUUID()}.m4a")
+                try {
+                    glExportVideoOnly(
+                        input, rawSegVideo, null, startMs, endMs,
+                        speeds.getOrElse(index) { 1f }, rotationDegrees, FilterPreset.NONE,
+                        fadeInMs = if (index == 0) 0 else 500,
+                        fadeOutMs = if (index == segments.lastIndex) 0 else 500
+                    )
+                    muxFiltered(
+                        input, segAudio, startMs * 1000, endUs,
+                        includeVideo = false, includeAudio = true,
+                        timeScale = speeds.getOrElse(index) { 1f }
+                    )
+                    remuxTwoFiles(rawSegVideo, segAudio, segOut)
+                    onProgress("Preparing clip ${index + 1} of ${segments.size}…")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    muxFiltered(
+                        input, segOut, startMs * 1000, endUs,
+                        includeVideo = true, includeAudio = true,
+                        rotationDegrees = rotationDegrees,
+                        timeScale = speeds.getOrElse(index) { 1f }
+                    )
+                } finally {
+                    rawSegVideo.delete()
+                    segAudio.delete()
+                }
                 segFiles.add(segOut)
             }
             onProgress("Joining clips…")
@@ -945,6 +968,7 @@ object ClipExporter {
             uniform float uContrast;
             uniform float uSaturation;
             uniform float uWarmth;
+            uniform float uFade;
             uniform vec2 uCropScale;
             uniform vec2 uCropOffset;
             varying vec2 vTex;
@@ -956,7 +980,8 @@ object ClipExporter {
                 c *= vec3(1.0 + 0.18 * uWarmth, 1.0, 1.0 - 0.18 * uWarmth);
                 c = clamp(c, 0.0, 1.0);
                 vec4 t = texture2D(uText, vTex);
-                gl_FragColor = vec4(mix(c, t.rgb, t.a), 1.0);
+                vec3 col = mix(c, t.rgb, t.a) * uFade;
+                gl_FragColor = vec4(col, 1.0);
             }
         """.trimIndent()
         val program = GLES20.glCreateProgram()
@@ -1046,7 +1071,9 @@ object ClipExporter {
         overlayPosition: Float = 0.82f,
         overlayColor: Int = android.graphics.Color.WHITE,
         overlayScale: Float = 1f,
-        targetAspect: Float = 0f
+        targetAspect: Float = 0f,
+        fadeInMs: Long = 0,
+        fadeOutMs: Long = 0
     ) {
         val startUs = trimStartMs * 1000
         val endUs = if (trimEndMs == Long.MAX_VALUE) Long.MAX_VALUE else trimEndMs * 1000
@@ -1175,6 +1202,7 @@ object ClipExporter {
             val contrastLoc = GLES20.glGetUniformLocation(program, "uContrast")
             val satLoc = GLES20.glGetUniformLocation(program, "uSaturation")
             val warmLoc = GLES20.glGetUniformLocation(program, "uWarmth")
+            val fadeLoc = GLES20.glGetUniformLocation(program, "uFade")
             val cropScaleLoc = GLES20.glGetUniformLocation(program, "uCropScale")
             val cropOffsetLoc = GLES20.glGetUniformLocation(program, "uCropOffset")
 
@@ -1192,6 +1220,13 @@ object ClipExporter {
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(format, Surface(surfaceTexture), null, 0)
             decoder.start()
+
+            val presentationMethod = runCatching {
+                EGL14::class.java.getMethod(
+                    "eglPresentationTimeANDROID",
+                    EGL14::class.java, EGL14::class.java, Long::class.javaPrimitiveType
+                )
+            }.getOrNull()
 
             val frameLock = Object()
             var frameAvailable = false
@@ -1308,6 +1343,17 @@ object ClipExporter {
                             GLES20.glUniform1f(contrastLoc, preset.contrast)
                             GLES20.glUniform1f(satLoc, preset.saturation)
                             GLES20.glUniform1f(warmLoc, preset.warmth)
+                            var fadeFactor = 1f
+                            if (fadeInMs > 0) {
+                                val fIn = adjUs.toFloat() / (fadeInMs * 1000f)
+                                if (fIn < fadeFactor) fadeFactor = fIn
+                            }
+                            if (fadeOutMs > 0) {
+                                val remainingUs = (endUs - startUs) - adjUs
+                                val fOut = remainingUs.toFloat() / (fadeOutMs * 1000f)
+                                if (fOut < fadeFactor) fadeFactor = fOut
+                            }
+                            GLES20.glUniform1f(fadeLoc, fadeFactor.coerceIn(0f, 1f))
                             GLES20.glUniform2f(cropScaleLoc, cropScaleX, cropScaleY)
                             GLES20.glUniform2f(cropOffsetLoc, cropOffX, cropOffY)
                             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -1327,8 +1373,10 @@ object ClipExporter {
                             GLES20.glDisableVertexAttribArray(posLoc)
                             GLES20.glDisableVertexAttribArray(texLoc)
                             val outPtsUs = if (speed == 1f) adjUs else (adjUs / speed).toLong()
-                            // Surface-input encoders timestamp frames on swap; presentation-time APIs
-                            // (eglPresentationTimeANDROID / releaseInputBuffer) are not in the public SDK.
+                            // Exact presentation timestamps when the hidden EGL14 method is reachable via reflection.
+                            runCatching {
+                                presentationMethod?.invoke(null, eglDisplay, eglSurface, outPtsUs * 1000)
+                            }
                             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
                             framesRendered++
                         }

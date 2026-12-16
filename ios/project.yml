@@ -19,8 +19,8 @@ targets:
         INFOPLIST_FILE: SnapVault/Info.plist
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1,2"
-        MARKETING_VERSION: "4.2.0"
-        CURRENT_PROJECT_VERSION: "38"
+        MARKETING_VERSION: "5.0.0"
+        CURRENT_PROJECT_VERSION: "39"
     info:
       path: SnapVault/Info.plist
     scheme:

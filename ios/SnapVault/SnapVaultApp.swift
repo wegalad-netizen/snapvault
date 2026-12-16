@@ -847,6 +847,92 @@ final class TikTokExtractor {
 
 // MARK: - Downloader
 
+final class BackgroundDownloadManager: NSObject, URLSessionDownloadDelegate {
+    static let shared = BackgroundDownloadManager()
+
+    private var session: URLSession? = nil
+    private var continuations: [Int: CheckedContinuation<URL, Error>] = [:]
+    private var destinations: [Int: URL] = [:]
+    private let lock = NSLock()
+    var backgroundCompletionHandler: (() -> Void)? = nil
+
+    func ensureSession() {
+        if session != nil { return }
+        let config = URLSessionConfiguration.background(withIdentifier: "com.snapvault.downloads")
+        config.isDiscretionary = false
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+        session?.getTasksWithCompletionHandler { _, _, downloadTasks in
+            for task in downloadTasks {
+                if let destStr = task.taskDescription, let dest = URL(string: destStr) {
+                    self.lock.lock()
+                    self.destinations[task.taskIdentifier] = dest
+                    self.lock.unlock()
+                }
+            }
+            self.callBackgroundCompletionIfIdle()
+        }
+    }
+
+    func callBackgroundCompletionIfIdle() {
+        lock.lock()
+        let idle = continuations.isEmpty
+        lock.unlock()
+        if idle {
+            backgroundCompletionHandler?()
+            backgroundCompletionHandler = nil
+        }
+    }
+
+    func download(request: URLRequest, dest: URL) async throws -> URL {
+        ensureSession()
+        guard let session = session else { throw exMsg("Background download session unavailable") }
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URL, Error>) in
+            let task = session.downloadTask(with: request)
+            task.taskDescription = dest.absoluteString
+            lock.lock()
+            continuations[task.taskIdentifier] = cont
+            destinations[task.taskIdentifier] = dest
+            lock.unlock()
+            task.resume()
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        lock.lock()
+        let cont = continuations.removeValue(forKey: downloadTask.taskIdentifier)
+        let dest = destinations.removeValue(forKey: downloadTask.taskIdentifier)
+        lock.unlock()
+        guard let cont = cont, let dest = dest else { return }
+        do {
+            if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+                throw exMsg("Download failed: HTTP \(http.statusCode) from \(http.url?.host ?? "")")
+            }
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: location, to: dest)
+            cont.resume(returning: dest)
+        } catch {
+            cont.resume(throwing: error)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let cont = continuations.removeValue(forKey: task.taskIdentifier)
+        _ = destinations.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        if let error = error {
+            cont?.resume(throwing: error)
+        } else if let cont = cont {
+            cont.resume(throwing: exMsg("Download ended without a file"))
+        }
+        callBackgroundCompletionIfIdle()
+    }
+}
+
 enum Downloader {
 
     static func libraryDirectory() -> URL {
@@ -877,16 +963,7 @@ enum Downloader {
                 guard let url = URL(string: urlString) else { throw exMsg("Invalid download URL") }
                 var req = URLRequest(url: url)
                 for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-                let (tmp, resp) = try await URLSession.shared.download(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
-                    let host = resp.url?.host ?? url.host ?? ""
-                    throw exMsg("Download failed: HTTP \(code) from \(host)")
-                }
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
-                try FileManager.default.copyItem(at: tmp, to: dest)
+                _ = try await BackgroundDownloadManager.shared.download(request: req, dest: dest)
                 return
             } catch let e as ExtractFailure {
                 attempt += 1
@@ -2072,8 +2149,21 @@ struct ContentView: View {
     }
 }
 
+class SnapVaultAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        BackgroundDownloadManager.shared.backgroundCompletionHandler = completionHandler
+        BackgroundDownloadManager.shared.ensureSession()
+        BackgroundDownloadManager.shared.callBackgroundCompletionIfIdle()
+    }
+}
+
 @main
 struct SnapVaultApp: App {
+    @UIApplicationDelegateAdaptor(SnapVaultAppDelegate.self) var appDelegate
     var body: some Scene {
         WindowGroup {
             ContentView()

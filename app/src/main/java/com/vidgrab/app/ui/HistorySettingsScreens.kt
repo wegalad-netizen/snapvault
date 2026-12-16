@@ -239,11 +239,11 @@ fun SettingsScreen(
         if (uri != null) {
             statsScope.launch {
                 try {
-                    val text = withContext(Dispatchers.IO) {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                    val bytes = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.readBytes()
                             ?: throw IllegalStateException("Could not read file")
                     }
-                    val count = Backup.importBackup(context, text)
+                    val count = Backup.importBackupBytes(context, bytes)
                     context.showToast("Restored $count downloads from backup")
                 } catch (e: Exception) {
                     context.showToast("Import failed: ${e.message ?: "error"}")

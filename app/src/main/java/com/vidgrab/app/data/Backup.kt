@@ -8,7 +8,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Local backup/restore of app data (history, projects/notes/favorites, bookmarks,
@@ -102,10 +106,10 @@ object Backup {
             )
 
             val body = root.toString()
-            val displayName = "snapvault-backup-${System.currentTimeMillis()}.json"
+            val displayName = "snapvault-backup-${System.currentTimeMillis()}.zip"
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "application/json")
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
                 put(
                     MediaStore.MediaColumns.RELATIVE_PATH,
                     "${Environment.DIRECTORY_DOWNLOADS}/SnapVault"
@@ -115,7 +119,33 @@ object Backup {
                 MediaStore.Files.getContentUri("external"), values
             ) ?: return@withContext null
             context.contentResolver.openOutputStream(uri)?.use { out ->
-                out.write(body.toByteArray(Charsets.UTF_8))
+                ZipOutputStream(out).use { zip ->
+                    zip.putNextEntry(ZipEntry("backup.json"))
+                    zip.write(body.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                    // Include recorded take audio files so takes restore on a new phone.
+                    val takesObj = root.optJSONObject("takes")
+                    if (takesObj != null) {
+                        val usedNames = mutableSetOf<String>()
+                        val keys = takesObj.keys()
+                        while (keys.hasNext()) {
+                            val raw = takesObj.optString(keys.next())
+                            runCatching {
+                                val arr = JSONArray(raw)
+                                for (i in 0 until arr.length()) {
+                                    val path = arr.optJSONObject(i)?.optString("path") ?: continue
+                                    val f = File(path)
+                                    if (!f.exists()) continue
+                                    var entryName = f.name
+                                    if (!usedNames.add(entryName)) entryName = "take_${usedNames.size}_${f.name}"
+                                    zip.putNextEntry(ZipEntry("takes/$entryName"))
+                                    f.inputStream().use { it.copyTo(zip) }
+                                    zip.closeEntry()
+                                }
+                            }
+                        }
+                    }
+                }
             } ?: return@withContext null
             displayName
         } catch (e: Exception) {
@@ -161,6 +191,52 @@ object Backup {
         }
         if (StatusPrefs.autoSave(context)) {
             runCatching { com.vidgrab.app.ui.StatusAutoSave.schedule(context) }
+        }
+        count
+    }
+
+    /** Imports a backup from raw bytes: either the zip format (with take files) or legacy plain JSON. */
+    suspend fun importBackupBytes(context: Context, bytes: ByteArray): Int = withContext(Dispatchers.IO) {
+        val isZip = bytes.size >= 2 && bytes[0] == 80.toByte() && bytes[1] == 75.toByte()
+        if (!isZip) {
+            return@withContext importBackup(context, bytes.toString(Charsets.UTF_8))
+        }
+        var jsonText: String? = null
+        val restoredByName = mutableMapOf<String, File>()
+        ZipInputStream(bytes.inputStream()).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val entryName = entry.name
+                if (entryName == "backup.json") {
+                    jsonText = zip.readBytes().toString(Charsets.UTF_8)
+                } else if (entryName.startsWith("takes/")) {
+                    val outFile = File(
+                        context.applicationContext.filesDir,
+                        "restored_takes/${entryName.removePrefix("takes/")}"
+                    )
+                    outFile.parentFile?.mkdirs()
+                    outFile.outputStream().use { out -> zip.copyTo(out) }
+                    restoredByName[outFile.name] = outFile
+                }
+                zip.closeEntry()
+                entry = zip.nextEntry
+            }
+        }
+        val parsed = jsonText ?: throw IOException("backup.json missing in zip")
+        val count = importBackup(context, parsed)
+        // Remap restored takes to their new file paths.
+        val prefs = context.applicationContext.getSharedPreferences("practice_takes", Context.MODE_PRIVATE)
+        for ((key, value) in prefs.all) {
+            val raw = value as? String ?: continue
+            runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val restored = restoredByName[File(obj.optString("path")).name]
+                    if (restored != null) obj.put("path", restored.absolutePath)
+                }
+                prefs.edit().putString(key, arr.toString()).apply()
+            }
         }
         count
     }

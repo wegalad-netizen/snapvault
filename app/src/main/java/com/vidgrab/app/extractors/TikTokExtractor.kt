@@ -1,6 +1,6 @@
 package com.vidgrab.app.extractors
 
-import android.util.Base64
+import java.util.Base64
 import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.FormatOption
 import com.vidgrab.app.data.Platform
@@ -62,10 +62,10 @@ object TikTokExtractor {
         val rs = attrClass(html, "rs")
         val rsId = attrClass(html, "rs_id")
 
-        val data = JSONObject(String(Base64.decode(cs, Base64.DEFAULT), Charsets.UTF_8))
+        val data = JSONObject(String(Base64.getDecoder().decode(cs), Charsets.UTF_8))
         val v = data.optJSONObject("v") ?: return false
-        val prefix = Base64.decode(v.optString("a"), Base64.DEFAULT)
-        val expectedHex = Base64.decode(v.optString("c"), Base64.DEFAULT)
+        val prefix = Base64.getDecoder().decode(v.optString("a"))
+        val expectedHex = Base64.getDecoder().decode(v.optString("c"))
             .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
 
         val digest = MessageDigest.getInstance("SHA-256")
@@ -78,8 +78,8 @@ object TikTokExtractor {
             if (hex == expectedHex) { found = i; break }
         }
         val answer = found ?: throw ExtractionException("TikTok verification challenge could not be solved")
-        data.put("d", Base64.encodeToString(answer.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP))
-        val cookieValue = Base64.encodeToString(data.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        data.put("d", Base64.getEncoder().encodeToString(answer.toString().toByteArray(Charsets.UTF_8)))
+        val cookieValue = Base64.getEncoder().encodeToString(data.toString().toByteArray(Charsets.UTF_8))
         cookieStore[wci] = cookieValue
         if (!rci.isNullOrBlank() && !rs.isNullOrBlank()) cookieStore[rci] = rs
         if (!rsId.isNullOrBlank()) cookieStore["waforigin_id"] = rsId
