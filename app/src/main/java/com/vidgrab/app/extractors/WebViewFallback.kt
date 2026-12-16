@@ -116,6 +116,11 @@ object WebViewFallback {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.userAgentString = Net.DESKTOP_UA
+            // Hardening: no local-file/content access, no geolocation, no mixed content.
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setGeolocationEnabled(false)
+            settings.mixedContentMode = android.webkit.WebSettings.MIX_CONTENT_MODE_NEVER_ALLOW
         }
     }
 

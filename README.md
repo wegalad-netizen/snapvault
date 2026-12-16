@@ -14,7 +14,7 @@ Owner: **SEEKER OF TRUTH**
 
 ## Download APK
 
-**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v2.5.1.apk
+**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v3.0.0.apk
 
 The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in the file list above, and every build is published on the [Releases page](../../releases).
 
@@ -36,6 +36,8 @@ The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in th
 - Simple **in-app audio player** for downloaded audio files (seek bar + ±10s skips)
 - **WhatsApp Status downloader** (Status tab): scan WhatsApp Status folders, view them in a WhatsApp-style full-screen story viewer (segmented progress bars, tap left/right to move, auto-advance, swipe-down to close, save/share in-viewer), save individual or all new ones into Movies/Pictures/SnapVault (Android “All files access” permission)
 - Freeze-frame export (save current frame as JPG from the editor); slimmed release APK via R8 shrinking; faster parallel stats/update checks
+- **Auto-save WhatsApp statuses** hourly in the background (Status tab toggle, WorkManager); **Quick Settings tile + home widget** for one-tap clipboard downloads; editor exports can embed downloaded subtitles as a soft MP4 track
+- Security: cookies encrypted at rest (Android Keystore AES-GCM), HTTPS-only network policy, hardened WebView fallback
 - Download progress with notifications, saved to `Movies/SnapVault`
 - **In-app auto-updater** — checks GitHub Releases on launch, downloads the
   new APK, and installs it from inside the app (Settings → Check for updates

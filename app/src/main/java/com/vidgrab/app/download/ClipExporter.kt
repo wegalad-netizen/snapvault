@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import com.vidgrab.app.data.sanitizeFileName
+import com.vidgrab.app.ui.parseSrt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -392,6 +393,7 @@ object ClipExporter {
         musicGain: Float = 0.7f,
         rotationDegrees: Int = 0,
         speed: Float = 1f,
+        subtitleFile: File? = null,
         onProgress: (String) -> Unit = {}
     ): Uri = withContext(Dispatchers.IO) {
         val input = copyToTemp(context, sourceUri)
@@ -399,6 +401,7 @@ object ClipExporter {
         val mixedWav = File(context.cacheDir, "edited_audio_${UUID.randomUUID()}.wav")
         val aacFile = File(context.cacheDir, "edited_audio_${UUID.randomUUID()}.m4a")
         val finalOut = File(context.cacheDir, "edited_final_${UUID.randomUUID()}.mp4")
+        var subbedFile: File? = null
         val startUs = trimStartMs * 1000
         val endUs = if (trimEndMs == Long.MAX_VALUE) Long.MAX_VALUE else trimEndMs * 1000
         try {
@@ -434,8 +437,23 @@ object ClipExporter {
 
             onProgress("Muxing final video…")
             remuxTwoFiles(videoOnly, aacFile, finalOut)
+            val exportSource = if (subtitleFile != null) {
+                val withSubs = File(context.cacheDir, "edited_subs_${UUID.randomUUID()}.mp4")
+                subbedFile = withSubs
+                try {
+                    onProgress("Embedding subtitles…")
+                    addSubtitleTrack(finalOut, subtitleFile, withSubs, trimStartMs)
+                    withSubs
+                } catch (e: Exception) {
+                    withSubs.delete()
+                    onProgress("Subtitle track skipped")
+                    finalOut
+                }
+            } else {
+                finalOut
+            }
             saveToMediaStore(
-                context, finalOut,
+                context, exportSource,
                 sanitizeFileName(baseName) + " (edited).mp4",
                 "video/mp4", isAudio = false
             )
@@ -445,6 +463,85 @@ object ClipExporter {
             mixedWav.delete()
             aacFile.delete()
             finalOut.delete()
+            subbedFile?.delete()
+        }
+    }
+
+    private fun addSubtitleTrack(inputMp4: File, srtFile: File, output: File, trimOffsetMs: Long) {
+        val cues = parseSrt(srtFile.readText())
+            .mapNotNull { cue ->
+                val startUs = (cue.startMs - trimOffsetMs).coerceAtLeast(0) * 1000
+                if (cue.endMs - trimOffsetMs <= 0) null else Triple(startUs, cue.text.replace("\n", " "), cue.endMs)
+            }
+            .sortedBy { it.first }
+        if (cues.isEmpty()) throw IOException("No subtitle cues in range")
+
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        try {
+            videoExtractor.setDataSource(inputMp4.absolutePath)
+            audioExtractor.setDataSource(inputMp4.absolutePath)
+            val videoTrack = findTrack(videoExtractor, wantVideo = true)
+            val audioTrack = findTrack(audioExtractor, wantVideo = false)
+            if (videoTrack < 0) throw IOException("No video track for subtitle mux")
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outVideo = muxer.addTrack(videoExtractor.getTrackFormat(videoTrack))
+            val outAudio = if (audioTrack >= 0) muxer.addTrack(audioExtractor.getTrackFormat(audioTrack)) else -1
+            val subFormat = MediaFormat.createSubtitleFormat(MediaFormat.MIMETYPE_SUBTITLES_MP4).apply {
+                setString(MediaFormat.KEY_LANGUAGE, "en")
+            }
+            val outSub = muxer.addTrack(subFormat)
+            muxer.start()
+            videoExtractor.selectTrack(videoTrack)
+            if (audioTrack >= 0) audioExtractor.selectTrack(audioTrack)
+
+            val vBuf = ByteBuffer.allocate(1024 * 1024)
+            val aBuf = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var vSize = videoExtractor.readSampleData(vBuf, 0)
+            var aSize = if (audioTrack >= 0) audioExtractor.readSampleData(aBuf, 0) else -1
+            var subIndex = 0
+            while (vSize >= 0 || aSize >= 0 || subIndex < cues.size) {
+                val vTime = if (vSize >= 0) videoExtractor.sampleTime else Long.MAX_VALUE
+                val aTime = if (aSize >= 0) audioExtractor.sampleTime else Long.MAX_VALUE
+                val sTime = cues.getOrNull(subIndex)?.first ?: Long.MAX_VALUE
+                when {
+                    sTime <= vTime && sTime <= aTime -> {
+                        val (timeUs, text, _) = cues[subIndex]
+                        val textBytes = text.toByteArray(Charsets.UTF_8)
+                        val sample = ByteArray(2 + textBytes.size)
+                        sample[0] = (textBytes.size shr 8).toByte()
+                        sample[1] = (textBytes.size and 0xFF).toByte()
+                        System.arraycopy(textBytes, 0, sample, 2, textBytes.size)
+                        info.set(0, sample.size, timeUs, 0)
+                        muxer.writeSampleData(outSub, ByteBuffer.wrap(sample), info)
+                        subIndex++
+                    }
+                    vTime <= aTime -> {
+                        info.set(
+                            0, vSize, vTime.coerceAtLeast(0),
+                            if (videoExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                                MediaCodec.BUFFER_FLAG_KEY_FRAME
+                            } else 0
+                        )
+                        muxer.writeSampleData(outVideo, vBuf, info)
+                        videoExtractor.advance()
+                        vSize = videoExtractor.readSampleData(vBuf, 0)
+                    }
+                    else -> {
+                        info.set(0, aSize, aTime.coerceAtLeast(0), 0)
+                        muxer.writeSampleData(outAudio, aBuf, info)
+                        audioExtractor.advance()
+                        aSize = audioExtractor.readSampleData(aBuf, 0)
+                    }
+                }
+            }
+            muxer.stop()
+        } finally {
+            runCatching { videoExtractor.release() }
+            runCatching { audioExtractor.release() }
+            runCatching { muxer?.release() }
         }
     }
 

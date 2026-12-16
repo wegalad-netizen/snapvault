@@ -44,6 +44,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -73,6 +74,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.vidgrab.app.data.StatusPrefs
 import com.vidgrab.app.data.formatSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -102,6 +104,7 @@ fun StatusScreen() {
     var loading by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf<String?>(null) }
     var savingPath by remember { mutableStateOf<String?>(null) }
+    var autoSaveEnabled by remember { mutableStateOf(StatusPrefs.autoSave(context)) }
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     val storyVideoHolder = remember { StatusVideoHolder() }
 
@@ -199,6 +202,32 @@ fun StatusScreen() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = autoSaveEnabled,
+                onCheckedChange = { enabled ->
+                    autoSaveEnabled = enabled
+                    StatusPrefs.setAutoSave(context, enabled)
+                    if (enabled) {
+                        StatusAutoSave.schedule(context)
+                        context.showToast("Auto-save on — new statuses are saved hourly")
+                    } else {
+                        StatusAutoSave.cancel(context)
+                        context.showToast("Auto-save off")
+                    }
+                }
+            )
+            Spacer(Modifier.width(8.dp))
+            Column {
+                Text("Auto-save new statuses", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Hourly in the background (needs all-files access).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
         Spacer(Modifier.height(12.dp))
 
         if (!hasAccess) {
@@ -606,137 +635,5 @@ private fun openStatusImage(context: Context, file: StatusFile) {
         context.startActivity(intent)
     } catch (e: Exception) {
         context.showToast("No app found to open this image")
-    }
-}
-
-private fun statusRoots(context: Context): List<File> {
-    val ext = Environment.getExternalStorageDirectory()
-    val roots = mutableListOf<File>()
-    for (pkg in listOf("com.whatsapp", "com.whatsapp.wpp", "com.whatsapp.w4b", "com.gbwhatsapp")) {
-        for (folder in listOf("WhatsApp", "WhatsApp Business")) {
-            for (suffix in listOf(".Status", ".Statuses", "Status", "Statuses")) {
-                roots.add(File(ext, "Android/media/$pkg/$folder/Media/$suffix"))
-            }
-        }
-    }
-    for (base in listOf("WhatsApp", "WhatsApp Business")) {
-        for (suffix in listOf(".Statuses", ".Status", "Statuses", "Status")) {
-            roots.add(File(ext, "$base/Media/$suffix"))
-        }
-    }
-    return roots
-}
-
-private fun scanStatuses(context: Context): List<StatusFile> {
-    val videoExts = setOf("mp4", "3gp", "mkv", "webm")
-    val imageExts = setOf("jpg", "jpeg", "png", "webp")
-    val seen = mutableSetOf<String>()
-    val result = mutableListOf<StatusFile>()
-    for (root in statusRoots(context)) {
-        if (!root.isDirectory) continue
-        val listing = root.listFiles() ?: continue
-        for (file in listing) {
-            if (!file.isFile) continue
-            val name = file.name
-            if (name.startsWith(".") || name.contains(".tmp", ignoreCase = true)) continue
-            val ext = name.substringAfterLast('.', "").lowercase()
-            val isVideo = ext in videoExts
-            val isImage = ext in imageExts
-            if (!isVideo && !isImage) continue
-            if (!seen.add(file.absolutePath)) continue
-            var durationMs = 0L
-            if (isVideo) {
-                durationMs = runCatching {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(file.absolutePath)
-                        retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                    } finally {
-                        retriever.release()
-                    }
-                }.getOrDefault(0L)
-            }
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                ?: if (isVideo) "video/*" else "image/*"
-            result.add(
-                StatusFile(
-                    path = file.absolutePath,
-                    name = name,
-                    sizeBytes = file.length(),
-                    modifiedMs = file.lastModified(),
-                    isVideo = isVideo,
-                    mimeType = mime,
-                    durationMs = durationMs
-                )
-            )
-        }
-    }
-    return result.sortedByDescending { it.modifiedMs }.take(300)
-}
-
-private fun loadSavedKeys(context: Context): Set<String> {
-    val keys = mutableSetOf<String>()
-    val resolver = context.contentResolver
-    val projection = arrayOf(
-        MediaStore.MediaColumns.DISPLAY_NAME,
-        MediaStore.MediaColumns.SIZE
-    )
-    fun query(collection: Uri, folder: String) {
-        runCatching {
-            resolver.query(
-                collection, projection,
-                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-                arrayOf("$folder%"), null
-            )
-        }.getOrNull()?.use { cursor ->
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-            while (cursor.moveToNext()) {
-                val name = cursor.getString(nameCol) ?: continue
-                keys.add("$name|${cursor.getLong(sizeCol)}")
-            }
-        }
-    }
-    query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Movies/SnapVault/")
-    query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Pictures/SnapVault/")
-    query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "Movies/VidGrab/")
-    query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "Pictures/VidGrab/")
-    return keys
-}
-
-private fun saveStatusFile(context: Context, file: StatusFile): Uri {
-    val resolver = context.contentResolver
-    val collection = if (file.isVideo) {
-        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-    } else {
-        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-    }
-    val relativePath = if (file.isVideo) {
-        "${Environment.DIRECTORY_MOVIES}/SnapVault"
-    } else {
-        "${Environment.DIRECTORY_PICTURES}/SnapVault"
-    }
-    val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-        put(MediaStore.MediaColumns.MIME_TYPE, file.mimeType)
-        put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-    }
-    val uri = resolver.insert(collection, values)
-        ?: throw IOException("Could not create file in gallery")
-    try {
-        resolver.openOutputStream(uri)?.use { out ->
-            File(file.path).inputStream().use { it.copyTo(out) }
-        } ?: throw IOException("Could not open output stream")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-            runCatching { resolver.update(uri, done, null, null) }
-        }
-        return uri
-    } catch (e: Exception) {
-        runCatching { resolver.delete(uri, null, null) }
-        throw e
     }
 }

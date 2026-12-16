@@ -92,7 +92,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.vidgrab.app.data.DatabaseHelper
 import com.vidgrab.app.data.PeaksStore
+import com.vidgrab.app.data.SubtitleStore
 import com.vidgrab.app.data.TakeMeta
 import com.vidgrab.app.data.TakeStore
 import com.vidgrab.app.download.ClipExporter
@@ -129,6 +131,8 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var musicName by remember { mutableStateOf<String?>(null) }
     var musicOffsetMs by remember { mutableLongStateOf(0L) }
     var musicDurationMs by remember { mutableLongStateOf(0L) }
+    var subtitleFile by remember { mutableStateOf<File?>(null) }
+    var embedSubtitles by remember { mutableStateOf(true) }
     var showMusicPicker by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var exportingStatus by remember { mutableStateOf<String?>(null) }
@@ -337,7 +341,8 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         originalGain = origGain,
                         voiceGain = voiceGain,
                         rotationDegrees = rotationDegrees,
-                        speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f
+                        speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f,
+                        subtitleFile = if (embedSubtitles) subtitleFile else null
                     ) { msg -> exportingStatus = msg }
                 }
                 exportingStatus = null
@@ -368,6 +373,18 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 }
             }
             delay(250)
+        }
+    }
+
+    LaunchedEffect(fileUri) {
+        subtitleFile = withContext(Dispatchers.IO) {
+            var path = SubtitleStore.pathForSource(context, null as String?)
+            if (path == null) {
+                val hist = runCatching { DatabaseHelper(context).getHistory() }.getOrNull()
+                val foundSource = hist?.firstOrNull { it.fileUri == fileUri }?.sourceUrl
+                path = SubtitleStore.pathForSource(context, foundSource)
+            }
+            path?.let { File(it).takeIf { f -> f.exists() } }
         }
     }
 
@@ -969,6 +986,13 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         }) { Text("Reset trim") }
                     }
                     OutlinedButton(onClick = { saveFreezeFrame() }) { Text("Save current frame as image") }
+                    if (subtitleFile != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(checked = embedSubtitles, onCheckedChange = { embedSubtitles = it })
+                            Spacer(Modifier.size(8.dp))
+                            Text("Embed subtitles (soft track)")
+                        }
+                    }
 
                     Text("Clips (segments)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

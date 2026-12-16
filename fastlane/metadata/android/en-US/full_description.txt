@@ -1,0 +1,9 @@
+SnapVault is a video downloader and voice-actor toolkit that works entirely on your phone — no account needed.
+
+Download YouTube, TikTok and Facebook videos in qualities from 240p up to 4K/8K when available, with a background queue (pause/resume, retries, speed/ETA, Wi-Fi-only mode), batch and playlist downloads, and a WhatsApp Status tab that scans WhatsApp/Business/GBWhatsApp statuses, views them WhatsApp-style, and can auto-save new ones hourly before they expire. A Quick Settings tile and home widget download whatever link is on your clipboard in one tap.
+
+Voice actors get a CapCut-style editor: trim timeline with filmstrip and waveform, split clips, per-clip speed, rotation, record voice-over onto the video at the playhead, add background music, balance original vs. voice volume, extract audio (M4A/WAV), remove voice (basic), freeze-frame export, and subtitle embedding. Practice Mode adds A-B line looping, speed/pitch rehearsal, bookmarks, record-and-compare takes, and subtitle line seeking.
+
+Privacy: no accounts and no tracking server — everything stays on your phone. Optional browser cookies are encrypted at rest with the Android Keystore, and all networking is HTTPS-only.
+
+Owner: SEEKER OF TRUTH
