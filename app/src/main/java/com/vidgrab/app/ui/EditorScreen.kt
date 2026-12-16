@@ -143,6 +143,12 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var showScriptDialog by remember { mutableStateOf(false) }
     val scriptScrollState = rememberScrollState()
     var filterPresetName by remember { mutableStateOf("None") }
+    var customText by remember { mutableStateOf("") }
+    var showCustomText by remember { mutableStateOf(false) }
+    var overlayPosName by remember { mutableStateOf("Bottom") }
+    var overlayColorName by remember { mutableStateOf("White") }
+    var overlayScale by remember { mutableFloatStateOf(1f) }
+    var formatName by remember { mutableStateOf("Original") }
     var showMusicPicker by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var exportingStatus by remember { mutableStateOf<String?>(null) }
@@ -321,7 +327,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             context.showToast("Voice/music exports use one clip range — remove splits or clear voice/music")
             return
         }
-        if (useSegments && ((subtitleFile != null && burnInText) || filterPresetName != "None")) {
+        if (useSegments && ((subtitleFile != null && burnInText) || filterPresetName != "None" || (showCustomText && customText.isNotBlank()) || formatName != "Original")) {
             context.showToast("Text/filters apply to single-clip exports — remove splits to use them")
             return
         }
@@ -358,7 +364,26 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f,
                         subtitleFile = if (embedSubtitles) subtitleFile else null,
                         burnIn = burnInText && subtitleFile != null,
-                        filterPreset = com.vidgrab.app.download.FilterPreset.LIST.first { it.name == filterPresetName }
+                        filterPreset = com.vidgrab.app.download.FilterPreset.LIST.first { it.name == filterPresetName },
+                        overlayText = if (showCustomText) customText.trim().takeIf { it.isNotBlank() } else null,
+                        overlayPosition = when (overlayPosName) {
+                            "Top" -> 0.18f
+                            "Center" -> 0.5f
+                            else -> 0.82f
+                        },
+                        overlayColor = when (overlayColorName) {
+                            "Yellow" -> android.graphics.Color.YELLOW
+                            "Cyan" -> android.graphics.Color.CYAN
+                            "Pink" -> android.graphics.Color.MAGENTA
+                            else -> android.graphics.Color.WHITE
+                        },
+                        overlayScale = overlayScale,
+                        targetAspect = when (formatName) {
+                            "9:16" -> 9f / 16f
+                            "1:1" -> 1f
+                            "16:9" -> 16f / 9f
+                            else -> 0f
+                        }
                     ) { msg -> exportingStatus = msg }
                 }
                 exportingStatus = null
@@ -1068,7 +1093,71 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         }
                     }
 
-                    Text("Clips (segments)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(checked = showCustomText, onCheckedChange = { showCustomText = it })
+                Spacer(Modifier.size(8.dp))
+                Text("Custom text overlay")
+            }
+            if (showCustomText) {
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { customText = it },
+                    label = { Text("Text to burn into video") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("Bottom", "Center", "Top").forEach { pos ->
+                        val selected = overlayPosName == pos
+                        TextButton(onClick = { overlayPosName = pos }) {
+                            Text(
+                                pos,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("White", "Yellow", "Cyan", "Pink").forEach { colorName ->
+                        val selected = overlayColorName == colorName
+                        TextButton(onClick = { overlayColorName = colorName }) {
+                            Text(
+                                colorName,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Text("Text size: ${(overlayScale * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                Slider(value = overlayScale, onValueChange = { overlayScale = it }, valueRange = 0.7f..1.6f)
+            }
+            Text("Format", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("Original", "9:16", "1:1", "16:9").forEach { fmt ->
+                    val selected = formatName == fmt
+                    TextButton(
+                        onClick = { formatName = fmt },
+                        enabled = rotationDegrees == 0
+                    ) {
+                        Text(
+                            fmt,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            if (rotationDegrees != 0) {
+                Text(
+                    "Format crop needs rotation 0°.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Text("Clips (segments)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { splitAtPlayhead() }) { Text("Split at playhead") }
                         OutlinedButton(onClick = {

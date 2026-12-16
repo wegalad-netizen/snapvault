@@ -432,6 +432,11 @@ object ClipExporter {
         subtitleFile: File? = null,
         burnIn: Boolean = false,
         filterPreset: FilterPreset = FilterPreset.NONE,
+        overlayText: String? = null,
+        overlayPosition: Float = 0.82f,
+        overlayColor: Int = android.graphics.Color.WHITE,
+        overlayScale: Float = 1f,
+        targetAspect: Float = 0f,
         onProgress: (String) -> Unit = {}
     ): Uri = withContext(Dispatchers.IO) {
         val input = copyToTemp(context, sourceUri)
@@ -445,14 +450,15 @@ object ClipExporter {
         try {
             onProgress("Trimming video…")
             var glSucceeded = false
-            val useGl = burnIn || filterPreset.name != "None"
+            val useGl = burnIn || filterPreset.name != "None" || !overlayText.isNullOrBlank() || targetAspect > 0f
             if (useGl) {
                 try {
                     onProgress("Rendering text/filters…")
                     glExportVideoOnly(
                         input, videoOnly,
                         if (burnIn) subtitleFile else null,
-                        trimStartMs, trimEndMs, speed, rotationDegrees, filterPreset
+                        trimStartMs, trimEndMs, speed, rotationDegrees, filterPreset,
+                        overlayText, overlayPosition, overlayColor, overlayScale, targetAspect
                     )
                     glSucceeded = true
                 } catch (e: CancellationException) {
@@ -939,9 +945,11 @@ object ClipExporter {
             uniform float uContrast;
             uniform float uSaturation;
             uniform float uWarmth;
+            uniform vec2 uCropScale;
+            uniform vec2 uCropOffset;
             varying vec2 vTex;
             void main() {
-                vec3 c = texture2D(uScene, vTex).rgb;
+                vec3 c = texture2D(uScene, vTex * uCropScale + uCropOffset).rgb;
                 c = (c - 0.5) * uContrast + 0.5 + uBrightness;
                 float luma = dot(c, vec3(0.299, 0.587, 0.114));
                 c = mix(vec3(luma), c, uSaturation);
@@ -977,27 +985,37 @@ object ClipExporter {
         GLES20.glTexParameteri(target, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
     }
 
-    private fun glUpdateTextTexture(texId: Int, text: String?, width: Int) {
+    private fun glUpdateTextTexture(
+        texId: Int,
+        text: String?,
+        width: Int,
+        height: Int = width,
+        anchorFraction: Float = 0.82f,
+        color: Int = android.graphics.Color.WHITE,
+        scale: Float = 1f
+    ) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
         val bmp: Bitmap
         if (text.isNullOrBlank()) {
             bmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         } else {
-            val h = (width / 7).coerceIn(48, 240)
-            bmp = Bitmap.createBitmap(width.coerceAtLeast(2), h, Bitmap.Config.ARGB_8888)
+            val safeW = width.coerceAtLeast(2)
+            val safeH = height.coerceAtLeast(2)
+            bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = android.graphics.Color.WHITE
+                this.color = color
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                textSize = h * 0.42f
+                textSize = (safeH * 0.055f * scale).coerceAtLeast(12f)
                 textAlign = Paint.Align.CENTER
                 setShadowLayer(6f, 0f, 3f, android.graphics.Color.BLACK)
             }
             val lines = text.split("\n").take(2)
+            val centerY = safeH * anchorFraction
             lines.forEachIndexed { idx, line ->
-                val y = h * 0.62f + (idx - (lines.size - 1) / 2f) * h * 0.42f
-                canvas.drawText(line, width / 2f, y, paint)
+                val y = centerY + (idx - (lines.size - 1) / 2f) * paint.textSize * 1.15f
+                canvas.drawText(line, safeW / 2f, y, paint)
             }
         }
         try {
@@ -1023,7 +1041,12 @@ object ClipExporter {
         trimEndMs: Long,
         speed: Float,
         rotationDegrees: Int,
-        preset: FilterPreset
+        preset: FilterPreset,
+        overlayText: String? = null,
+        overlayPosition: Float = 0.82f,
+        overlayColor: Int = android.graphics.Color.WHITE,
+        overlayScale: Float = 1f,
+        targetAspect: Float = 0f
     ) {
         val startUs = trimStartMs * 1000
         val endUs = if (trimEndMs == Long.MAX_VALUE) Long.MAX_VALUE else trimEndMs * 1000
@@ -1069,7 +1092,25 @@ object ClipExporter {
             extractor.selectTrack(videoIndex)
 
             // Encoder (+ its input surface as the EGL window surface)
-            val encoderFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            var encWidth = width
+            var encHeight = height
+            var cropScaleX = 1f
+            var cropScaleY = 1f
+            var cropOffX = 0f
+            var cropOffY = 0f
+            if (targetAspect > 0f) {
+                val srcAspect = width.toFloat() / height
+                if (targetAspect < srcAspect) {
+                    encWidth = (height * targetAspect).toInt().let { if (it % 2 == 0) it else it - 1 }.coerceAtLeast(2)
+                    cropScaleX = encWidth.toFloat() / width
+                    cropOffX = (1f - cropScaleX) / 2f
+                } else if (targetAspect > srcAspect) {
+                    encHeight = (width / targetAspect).toInt().let { if (it % 2 == 0) it else it - 1 }.coerceAtLeast(2)
+                    cropScaleY = encHeight.toFloat() / height
+                    cropOffY = (1f - cropScaleY) / 2f
+                }
+            }
+            val encoderFormat = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, encWidth, encHeight).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(
                     MediaFormat.KEY_BIT_RATE,
@@ -1118,7 +1159,11 @@ object ClipExporter {
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, sceneTex)
             surfaceTexture = SurfaceTexture(sceneTex)
             surfaceTexture.setDefaultBufferSize(width, height)
-            glUpdateTextTexture(textTex, null, width)
+            if (!overlayText.isNullOrBlank()) {
+                glUpdateTextTexture(textTex, overlayText, encWidth, encHeight, overlayPosition, overlayColor, overlayScale)
+            } else {
+                glUpdateTextTexture(textTex, null, encWidth, encHeight)
+            }
 
             program = glBuildProgram()
             val posLoc = GLES20.glGetAttribLocation(program, "aPosition")
@@ -1130,6 +1175,8 @@ object ClipExporter {
             val contrastLoc = GLES20.glGetUniformLocation(program, "uContrast")
             val satLoc = GLES20.glGetUniformLocation(program, "uSaturation")
             val warmLoc = GLES20.glGetUniformLocation(program, "uWarmth")
+            val cropScaleLoc = GLES20.glGetUniformLocation(program, "uCropScale")
+            val cropOffsetLoc = GLES20.glGetUniformLocation(program, "uCropOffset")
 
             val quad = floatArrayOf(
                 -1f, -1f, 0f, 1f,
@@ -1246,13 +1293,13 @@ object ClipExporter {
 
                             val adjUs = srcPtsUs - startUs
                             val cueIdx = cues.indexOfFirst { adjUs >= it.first && adjUs < it.second }
-                            if (cueIdx != currentCueIndex) {
+                            if (overlayText.isNullOrBlank() && cueIdx != currentCueIndex) {
                                 currentCueIndex = cueIdx
-                                glUpdateTextTexture(textTex, cues.getOrNull(cueIdx)?.third, width)
+                                glUpdateTextTexture(textTex, cues.getOrNull(cueIdx)?.third, encWidth, encHeight)
                             }
 
                             EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
-                            GLES20.glViewport(0, 0, width, height)
+                            GLES20.glViewport(0, 0, encWidth, encHeight)
                             GLES20.glClearColor(0f, 0f, 0f, 1f)
                             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                             GLES20.glUseProgram(program)
@@ -1261,6 +1308,8 @@ object ClipExporter {
                             GLES20.glUniform1f(contrastLoc, preset.contrast)
                             GLES20.glUniform1f(satLoc, preset.saturation)
                             GLES20.glUniform1f(warmLoc, preset.warmth)
+                            GLES20.glUniform2f(cropScaleLoc, cropScaleX, cropScaleY)
+                            GLES20.glUniform2f(cropOffsetLoc, cropOffX, cropOffY)
                             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
                             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, sceneTex)
                             GLES20.glUniform1i(sceneLoc, 0)

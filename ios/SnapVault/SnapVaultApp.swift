@@ -1147,6 +1147,28 @@ struct PlayerScreen: View {
     @State private var loopEnabled = false
     @State private var speed: Float = 1
     @State private var timeObserver: Any? = nil
+    @State private var bookmarks: [Double] = []
+    @State private var scriptText: String = ""
+    @State private var showScript = false
+
+    func bookmarksKey() -> String {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        return String(digest.map { String(format: "%02x", $0) }.joined().prefix(16))
+    }
+
+    func loadBookmarks() {
+        if let data = UserDefaults.standard.data(forKey: bookmarksKey()),
+           let decoded = try? JSONDecoder().decode([Double].self, from: data) {
+            bookmarks = decoded.sorted()
+        }
+        scriptText = UserDefaults.standard.string(forKey: "script_\(bookmarksKey())") ?? ""
+    }
+
+    func saveBookmarks() {
+        if let data = try? JSONEncoder().encode(bookmarks) {
+            UserDefaults.standard.set(data, forKey: bookmarksKey())
+        }
+    }
 
     func togglePlay() {
         guard let player = player else { return }
@@ -1193,6 +1215,47 @@ struct PlayerScreen: View {
                 .onChange(of: speed) { newSpeed in
                     if isPlaying { player?.rate = newSpeed }
                 }
+                if !bookmarks.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(bookmarks.indices, id: \.self) { i in
+                                Button(formatDuration(Int(bookmarks[i]))) {
+                                    player?.seek(to: CMTime(seconds: bookmarks[i], preferredTimescale: 600))
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(.white)
+                            }
+                        }
+                    }
+                }
+                if !scriptText.isEmpty {
+                    ScrollView {
+                        Text(scriptText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding()
+                    }
+                    .frame(height: 140)
+                    .background(Color.gray.opacity(0.25))
+                    .cornerRadius(12)
+                }
+                HStack {
+                    Button("Bookmark") {
+                        let t = player?.currentTime().seconds ?? 0
+                        if !bookmarks.contains(t) {
+                            bookmarks.append(t)
+                            bookmarks.sort()
+                            saveBookmarks()
+                        }
+                    }
+                    Button("Script") { showScript = true }
+                    if !bookmarks.isEmpty {
+                        Button("Clear marks") {
+                            bookmarks = []
+                            saveBookmarks()
+                        }
+                    }
+                }
+                .foregroundColor(.white)
                 Spacer()
             }
             HStack {
@@ -1209,7 +1272,23 @@ struct PlayerScreen: View {
             }
             .padding()
         }
+        .sheet(isPresented: $showScript) {
+            NavigationView {
+                VStack {
+                    TextEditor(text: $scriptText)
+                        .padding()
+                    Button("Save script") {
+                        UserDefaults.standard.set(scriptText, forKey: "script_\(bookmarksKey())")
+                        showScript = false
+                    }
+                    .padding()
+                    Spacer()
+                }
+                .navigationTitle("Teleprompter script")
+            }
+        }
         .onAppear {
+            loadBookmarks()
             if player == nil {
                 let p = AVPlayer(url: url)
                 player = p
