@@ -34,6 +34,24 @@ object EncryptedStore {
 
     fun encrypt(context: Context, plain: String): String {
         if (plain.isEmpty()) return ""
+        // Never throw into callers (queue saving happens on tap handlers): fall back to
+        // plaintext (no prefix) in the worst case — decrypt() treats it as legacy data.
+        return try {
+            encryptOnce(plain)
+        } catch (e: Exception) {
+            // Keys created by older builds require randomized IVs and reject caller-provided
+            // IVs ("Caller-provided IV not permitted"). Rotate the key once and retry;
+            // any data under the old key was never successfully encrypted, so nothing is lost.
+            runCatching {
+                val keyStore = KeyStore.getInstance("AndroidKeyStore")
+                keyStore.load(null)
+                runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+                encryptOnce(plain)
+            }.getOrElse { plain }
+        }
+    }
+
+    private fun encryptOnce(plain: String): String {
         val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
@@ -65,6 +83,7 @@ object EncryptedStore {
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(false)
             .setKeySize(256)
             .build()
         generator.init(spec)
