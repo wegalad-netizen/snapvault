@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
@@ -145,6 +146,12 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var showScriptDialog by remember { mutableStateOf(false) }
     val scriptScrollState = rememberScrollState()
     var filterPresetName by remember { mutableStateOf("None") }
+    var adjBrightness by remember { mutableFloatStateOf(0f) }
+    var adjContrast by remember { mutableFloatStateOf(1f) }
+    var adjSaturation by remember { mutableFloatStateOf(1f) }
+    var adjWarmth by remember { mutableFloatStateOf(0f) }
+    var transitionsEnabled by remember { mutableStateOf(true) }
+    var redoSegments by remember { mutableStateOf<List<EditorSegment>?>(null) }
     var customText by remember { mutableStateOf("") }
     var showCustomText by remember { mutableStateOf(false) }
     var overlayPosName by remember { mutableStateOf("Bottom") }
@@ -193,6 +200,30 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
         clipSpeed = seg.speed
     }
 
+    fun applyUndo() {
+        val prev = undoSegments ?: return
+        redoSegments = segments
+        segments = prev
+        undoSegments = null
+        selectedSegmentIndex = selectedSegmentIndex.coerceIn(0, prev.lastIndex)
+        val seg = prev[selectedSegmentIndex]
+        trimStartSec = seg.startSec
+        trimEndSec = seg.endSec
+        clipSpeed = seg.speed
+    }
+
+    fun applyRedo() {
+        val next = redoSegments ?: return
+        undoSegments = segments
+        segments = next
+        redoSegments = null
+        selectedSegmentIndex = selectedSegmentIndex.coerceIn(0, next.lastIndex)
+        val seg = next[selectedSegmentIndex]
+        trimStartSec = seg.startSec
+        trimEndSec = seg.endSec
+        clipSpeed = seg.speed
+    }
+
     fun splitAtPlayhead() {
         commitTrimToSegment()
         val current = segments.getOrNull(selectedSegmentIndex) ?: return
@@ -202,6 +233,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             return
         }
         undoSegments = segments
+        redoSegments = null
         val updated = segments.toMutableList()
         updated[selectedSegmentIndex] = current.copy(endSec = t)
         updated.add(selectedSegmentIndex + 1, EditorSegment(t, current.endSec, current.speed))
@@ -347,7 +379,8 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                             Pair((it.startSec * 1000).toLong(), (it.endSec * 1000).toLong())
                         },
                         speeds = exportSegments.map { it.speed },
-                        rotationDegrees = rotationDegrees
+                        rotationDegrees = rotationDegrees,
+                        fadeTransitions = transitionsEnabled
                     ) { msg -> exportingStatus = msg }
                 } else {
                     ClipExporter.exportEditedVideo(
@@ -366,7 +399,11 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         speed = if (voiceTake == null && musicFile == null) clipSpeed else 1f,
                         subtitleFile = if (embedSubtitles) subtitleFile else null,
                         burnIn = burnInText && subtitleFile != null,
-                        filterPreset = com.vidgrab.app.download.FilterPreset.LIST.first { it.name == filterPresetName },
+                        filterPreset = if (filterPresetName == "Custom") {
+                            com.vidgrab.app.download.FilterPreset("Custom", adjBrightness, adjContrast, adjSaturation, adjWarmth)
+                        } else {
+                            com.vidgrab.app.download.FilterPreset.LIST.first { it.name == filterPresetName }
+                        },
                         overlayText = if (showCustomText) customText.trim().takeIf { it.isNotBlank() } else null,
                         overlayPosition = when (overlayPosName) {
                             "Top" -> 0.18f
@@ -628,19 +665,16 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 overflow = TextOverflow.Ellipsis
             )
             IconButton(
-                onClick = {
-                    val prev = undoSegments ?: return@IconButton
-                    segments = prev
-                    undoSegments = null
-                    selectedSegmentIndex = selectedSegmentIndex.coerceIn(0, prev.lastIndex)
-                    val seg = prev[selectedSegmentIndex]
-                    trimStartSec = seg.startSec
-                    trimEndSec = seg.endSec
-                    clipSpeed = seg.speed
-                },
+                onClick = { applyUndo() },
                 enabled = undoSegments != null
             ) {
                 Icon(Icons.Filled.Undo, contentDescription = "Undo")
+            }
+            IconButton(
+                onClick = { applyRedo() },
+                enabled = redoSegments != null
+            ) {
+                Icon(Icons.Filled.Redo, contentDescription = "Redo")
             }
             TextButton(onClick = { startExport() }) { Text("Export", fontWeight = FontWeight.Bold) }
         }
@@ -1076,9 +1110,15 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        com.vidgrab.app.download.FilterPreset.LIST.forEach { preset ->
+                        (com.vidgrab.app.download.FilterPreset.LIST + com.vidgrab.app.download.FilterPreset("Custom")).forEach { preset ->
                             val selected = filterPresetName == preset.name
-                            TextButton(onClick = { filterPresetName = preset.name }) {
+                            TextButton(onClick = {
+                                filterPresetName = preset.name
+                                adjBrightness = preset.brightness
+                                adjContrast = preset.contrast
+                                adjSaturation = preset.saturation
+                                adjWarmth = preset.warmth
+                            }) {
                                 Text(
                                     preset.name,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
@@ -1086,6 +1126,21 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                                 )
                             }
                         }
+                    }
+                    if (filterPresetName == "Custom") {
+                        Text("Brightness: ${(adjBrightness * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = adjBrightness, onValueChange = { adjBrightness = it }, valueRange = -0.3f..0.3f)
+                        Text("Contrast: ${(adjContrast * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = adjContrast, onValueChange = { adjContrast = it }, valueRange = 0.5f..1.8f)
+                        Text("Saturation: ${(adjSaturation * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = adjSaturation, onValueChange = { adjSaturation = it }, valueRange = 0f..2f)
+                        Text("Warmth: ${if (adjWarmth > 0) "+" else ""}${(adjWarmth * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                        Slider(value = adjWarmth, onValueChange = { adjWarmth = it }, valueRange = -1f..1f)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = transitionsEnabled, onCheckedChange = { transitionsEnabled = it })
+                        Spacer(Modifier.size(8.dp))
+                        Text("Fade transitions between clips")
                     }
                     if (subtitleFile != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1167,6 +1222,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                                 context.showToast("Only one clip — nothing to delete")
                             } else {
                                 undoSegments = segments
+                                redoSegments = null
                                 val kept = segments.filterIndexed { idx, _ -> idx != selectedSegmentIndex }
                                 val newIndex = minOf(selectedSegmentIndex, kept.lastIndex)
                                 segments = kept
@@ -1178,18 +1234,13 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                             }
                         }) { Text("Delete clip") }
                         TextButton(
-                            onClick = {
-                                val prev = undoSegments ?: return@TextButton
-                                segments = prev
-                                undoSegments = null
-                                selectedSegmentIndex = selectedSegmentIndex.coerceIn(0, prev.lastIndex)
-                                val seg = prev[selectedSegmentIndex]
-                                trimStartSec = seg.startSec
-                                trimEndSec = seg.endSec
-                                clipSpeed = seg.speed
-                            },
+                            onClick = { applyUndo() },
                             enabled = undoSegments != null
                         ) { Text("Undo") }
+                        TextButton(
+                            onClick = { applyRedo() },
+                            enabled = redoSegments != null
+                        ) { Text("Redo") }
                     }
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),

@@ -812,6 +812,7 @@ object ClipExporter {
         segments: List<Pair<Long, Long>>,
         speeds: List<Float> = emptyList(),
         rotationDegrees: Int = 0,
+        fadeTransitions: Boolean = true,
         onProgress: (String) -> Unit = {}
     ): Uri = withContext(Dispatchers.IO) {
         val input = copyToTemp(context, sourceUri)
@@ -824,6 +825,16 @@ object ClipExporter {
                 val endUs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else endMs * 1000
                 val rawSegVideo = File(context.cacheDir, "segv_${UUID.randomUUID()}.mp4")
                 val segAudio = File(context.cacheDir, "sega_${UUID.randomUUID()}.m4a")
+                if (!fadeTransitions) {
+                    muxFiltered(
+                        input, segOut, startMs * 1000, endUs,
+                        includeVideo = true, includeAudio = true,
+                        rotationDegrees = rotationDegrees,
+                        timeScale = speeds.getOrElse(index) { 1f }
+                    )
+                    segFiles.add(segOut)
+                    return@forEachIndexed
+                }
                 try {
                     glExportVideoOnly(
                         input, rawSegVideo, null, startMs, endMs,

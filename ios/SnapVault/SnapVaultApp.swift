@@ -1224,6 +1224,7 @@ struct PlayerScreen: View {
     @State private var loopEnabled = false
     @State private var speed: Float = 1
     @State private var timeObserver: Any? = nil
+    @State private var currentSec: Double = 0
     @State private var bookmarks: [Double] = []
     @State private var scriptText: String = ""
     @State private var showScript = false
@@ -1306,10 +1307,26 @@ struct PlayerScreen: View {
                     }
                 }
                 if !scriptText.isEmpty {
-                    ScrollView {
-                        Text(scriptText)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    let scriptLines = scriptText.components(separatedBy: "\n")
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(scriptLines.enumerated()), id: \.offset) { idx, line in
+                                    Text(line.isEmpty ? " " : line)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .id(idx)
+                                }
+                            }
                             .padding()
+                        }
+                        .onChange(of: currentSec) { newSec in
+                            guard let dur = player?.currentItem?.duration.seconds, dur > 0, !scriptLines.isEmpty else { return }
+                            let frac = min(1, max(0, newSec / dur))
+                            let target = min(scriptLines.count - 1, Int(frac * Double(scriptLines.count)))
+                            withAnimation(.linear(duration: 0.3)) {
+                                proxy.scrollTo(target, anchor: .center)
+                            }
+                        }
                     }
                     .frame(height: 140)
                     .background(Color.gray.opacity(0.25))
@@ -1375,6 +1392,7 @@ struct PlayerScreen: View {
             if let player = player, timeObserver == nil {
                 let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
                 timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+                    currentSec = time.seconds
                     if loopEnabled, let a = loopA, let b = loopB, time.seconds >= b {
                         player.seek(to: CMTime(seconds: a, preferredTimescale: 600))
                         player.rate = speed

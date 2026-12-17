@@ -51,6 +51,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import android.content.ContentUris
+import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import com.vidgrab.app.data.Backup
@@ -64,6 +66,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private fun readLatestDownloadsText(context: android.content.Context, displayNamePrefix: String): String? {
+    val resolver = context.contentResolver
+    val projection = arrayOf(MediaStore.MediaColumns._ID)
+    val cursor = resolver.query(
+        MediaStore.Files.getContentUri("external"), projection,
+        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+        arrayOf("$displayNamePrefix%"),
+        "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+    ) ?: return null
+    return cursor.use { c ->
+        if (!c.moveToFirst()) return null
+        val uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), c.getLong(0))
+        runCatching { resolver.openInputStream(uri)?.bufferedReader()?.readText() }.getOrNull()
+    }
+}
 
 @Composable
 private fun StatRow(label: String, value: String) {
@@ -233,6 +251,21 @@ fun SettingsScreen(
     var usersCount by remember { mutableStateOf<Long?>(null) }
     var githubDownloads by remember { mutableStateOf<Long?>(null) }
     var myDownloads by remember { mutableStateOf<Int?>(null) }
+    val clipboard = LocalClipboardManager.current
+
+    fun copyLatestLog(prefix: String, label: String) {
+        statsScope.launch {
+            val text = withContext(Dispatchers.IO) { readLatestDownloadsText(context, prefix) }
+            if (text != null) {
+                withContext(Dispatchers.Main) {
+                    clipboard.setText(AnnotatedString(text))
+                    context.showToast("$label copied — paste it anywhere")
+                }
+            } else {
+                context.showToast("No $label found on this phone")
+            }
+        }
+    }
     val backupImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -490,6 +523,25 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Diagnostics", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Copy the latest crash or download-error report and paste it anywhere (e.g. chat). Signed links are redacted in these logs.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { copyLatestLog("vidgrab-crash-", "Crash report") }) {
+                        Text("Copy crash report")
+                    }
+                    OutlinedButton(onClick = { copyLatestLog("vidgrab-download-error-", "Download error") }) {
+                        Text("Copy download error")
+                    }
                 }
             }
         }
