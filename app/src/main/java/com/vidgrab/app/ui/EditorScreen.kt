@@ -48,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Mic
@@ -60,6 +61,7 @@ import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -97,6 +99,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.vidgrab.app.data.DatabaseHelper
+import com.vidgrab.app.data.EditorPreset
+import com.vidgrab.app.data.EditorPresets
 import com.vidgrab.app.data.PeaksStore
 import com.vidgrab.app.data.ScriptStore
 import com.vidgrab.app.data.SubtitleStore
@@ -152,6 +156,11 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
     var adjWarmth by remember { mutableFloatStateOf(0f) }
     var transitionsEnabled by remember { mutableStateOf(true) }
     var redoSegments by remember { mutableStateOf<List<EditorSegment>?>(null) }
+    var allTakes by remember { mutableStateOf<List<TakeMeta>>(TakeStore.load(context, fileUri)) }
+    var extraTakePaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var editorPresets by remember { mutableStateOf(EditorPresets.load(context)) }
+    var showStyleDialog by remember { mutableStateOf(false) }
+    var styleNameText by remember { mutableStateOf("") }
     var customText by remember { mutableStateOf("") }
     var showCustomText by remember { mutableStateOf(false) }
     var overlayPosName by remember { mutableStateOf("Bottom") }
@@ -289,6 +298,7 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             )
             TakeStore.add(context, fileUri, meta)
             voiceTake = meta
+            allTakes = TakeStore.load(context, fileUri)
             context.showToast("Voice take added at ${formatClock(meta.startOffsetMs)}")
         }
     }
@@ -391,6 +401,9 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         trimEndMs = endMs,
                         voiceFile = voiceTake?.let { File(it.path) },
                         voiceOffsetMs = voiceTake?.startOffsetMs ?: 0L,
+                        extraVoices = allTakes
+                            .filter { it.path in extraTakePaths }
+                            .map { File(it.path) to it.startOffsetMs },
                         musicFile = musicFile,
                         musicOffsetMs = musicOffsetMs,
                         originalGain = origGain,
@@ -581,6 +594,51 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
             },
             dismissButton = {
                 TextButton(onClick = { showScriptDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showStyleDialog) {
+        AlertDialog(
+            onDismissRequest = { showStyleDialog = false },
+            title = { Text("Save style") },
+            text = {
+                OutlinedTextField(
+                    value = styleNameText,
+                    onValueChange = { styleNameText = it },
+                    label = { Text("Style name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val name = styleNameText.trim()
+                        if (name.isNotBlank()) {
+                            editorPresets = EditorPresets.add(
+                                context,
+                                EditorPreset(
+                                    name = name,
+                                    brightness = adjBrightness,
+                                    contrast = adjContrast,
+                                    saturation = adjSaturation,
+                                    warmth = adjWarmth,
+                                    origGain = origGain,
+                                    voiceGain = voiceGain,
+                                    rotation = rotationDegrees,
+                                    speed = clipSpeed,
+                                    transitions = transitionsEnabled
+                                )
+                            )
+                        }
+                        showStyleDialog = false
+                    },
+                    enabled = styleNameText.isNotBlank()
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStyleDialog = false }) { Text("Cancel") }
             }
         )
     }
@@ -1214,6 +1272,44 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                 )
             }
 
+            Text("My styles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            if (editorPresets.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    editorPresets.forEach { preset ->
+                        Box {
+                            TextButton(onClick = {
+                                adjBrightness = preset.brightness
+                                adjContrast = preset.contrast
+                                adjSaturation = preset.saturation
+                                adjWarmth = preset.warmth
+                                filterPresetName = "Custom"
+                                origGain = preset.origGain
+                                voiceGain = preset.voiceGain
+                                rotationDegrees = preset.rotation
+                                clipSpeed = preset.speed
+                                transitionsEnabled = preset.transitions
+                                segments = segments.mapIndexed { idx, seg ->
+                                    if (idx == selectedSegmentIndex) seg.copy(speed = preset.speed) else seg
+                                }
+                            }) { Text(preset.name) }
+                            IconButton(
+                                onClick = { editorPresets = EditorPresets.remove(context, preset.name) },
+                                modifier = Modifier.align(Alignment.TopEnd).size(20.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "Delete style", modifier = Modifier.size(12.dp))
+                            }
+                        }
+                    }
+                }
+            }
+            OutlinedButton(onClick = {
+                styleNameText = ""
+                showStyleDialog = true
+            }) { Text("Save current style") }
+
             Text("Clips (segments)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { splitAtPlayhead() }) { Text("Split at playhead") }
@@ -1339,6 +1435,27 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                             if (granted) startRecording() else recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }) { Text("Record voice-over") }
+                    }
+
+                    val extraTakes = allTakes.filter { it.path != voiceTake?.path }
+                    if (extraTakes.isNotEmpty()) {
+                        Text("Also mix other takes:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        extraTakes.forEach { take ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = take.path in extraTakePaths,
+                                    onCheckedChange = { checked ->
+                                        extraTakePaths = if (checked) extraTakePaths + take.path else extraTakePaths - take.path
+                                    }
+                                )
+                                Text(
+                                    "${take.name} @ ${formatClock(take.startOffsetMs)}",
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
 
                     Text("Teleprompter", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)

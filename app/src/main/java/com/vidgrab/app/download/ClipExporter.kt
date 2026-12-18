@@ -437,6 +437,7 @@ object ClipExporter {
         overlayColor: Int = android.graphics.Color.WHITE,
         overlayScale: Float = 1f,
         targetAspect: Float = 0f,
+        extraVoices: List<Pair<File, Long>> = emptyList(),
         onProgress: (String) -> Unit = {}
     ): Uri = withContext(Dispatchers.IO) {
         val input = copyToTemp(context, sourceUri)
@@ -492,6 +493,10 @@ object ClipExporter {
             if (musicFile != null) {
                 val (mSamples, mRate, mCh) = decodeToShorts(musicFile, 0, Long.MAX_VALUE)
                 addMixedTrack(out, vRate, vCh, mSamples, mRate, mCh, musicOffsetMs - trimStartMs, musicGain)
+            }
+            for ((extraFile, extraOffset) in extraVoices) {
+                val (eSamples, eRate, eCh) = decodeToShorts(extraFile, 0, Long.MAX_VALUE)
+                addMixedTrack(out, vRate, vCh, eSamples, eRate, eCh, extraOffset - trimStartMs, voiceGain)
             }
 
             onProgress("Encoding audio…")
@@ -980,6 +985,7 @@ object ClipExporter {
             uniform float uSaturation;
             uniform float uWarmth;
             uniform float uFade;
+            uniform float uTextAlpha;
             uniform vec2 uCropScale;
             uniform vec2 uCropOffset;
             varying vec2 vTex;
@@ -991,7 +997,7 @@ object ClipExporter {
                 c *= vec3(1.0 + 0.18 * uWarmth, 1.0, 1.0 - 0.18 * uWarmth);
                 c = clamp(c, 0.0, 1.0);
                 vec4 t = texture2D(uText, vTex);
-                vec3 col = mix(c, t.rgb, t.a) * uFade;
+                vec3 col = mix(c, t.rgb, t.a * uTextAlpha) * uFade;
                 gl_FragColor = vec4(col, 1.0);
             }
         """.trimIndent()
@@ -1214,6 +1220,7 @@ object ClipExporter {
             val satLoc = GLES20.glGetUniformLocation(program, "uSaturation")
             val warmLoc = GLES20.glGetUniformLocation(program, "uWarmth")
             val fadeLoc = GLES20.glGetUniformLocation(program, "uFade")
+            val textAlphaLoc = GLES20.glGetUniformLocation(program, "uTextAlpha")
             val cropScaleLoc = GLES20.glGetUniformLocation(program, "uCropScale")
             val cropOffsetLoc = GLES20.glGetUniformLocation(program, "uCropOffset")
 
@@ -1365,6 +1372,13 @@ object ClipExporter {
                                 if (fOut < fadeFactor) fadeFactor = fOut
                             }
                             GLES20.glUniform1f(fadeLoc, fadeFactor.coerceIn(0f, 1f))
+                            val textAlpha = if (!overlayText.isNullOrBlank()) {
+                                (adjUs.toFloat() / 600_000f).coerceIn(0f, 1f)
+                            } else {
+                                val cue = cues.getOrNull(currentCueIndex)
+                                if (cue == null) 0f else ((adjUs - cue.first).toFloat() / 300_000f).coerceIn(0f, 1f)
+                            }
+                            GLES20.glUniform1f(textAlphaLoc, textAlpha)
                             GLES20.glUniform2f(cropScaleLoc, cropScaleX, cropScaleY)
                             GLES20.glUniform2f(cropOffsetLoc, cropOffX, cropOffY)
                             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)

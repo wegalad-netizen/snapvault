@@ -19,6 +19,9 @@ import com.vidgrab.app.data.sanitizeFileName
 import com.vidgrab.app.network.Net
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -269,6 +272,106 @@ class Downloader(private val context: Context) {
         for (u in urls) runCatching { partialFileFor(u).delete() }
     }
 
+    private fun probeRange(url: String, headers: Map<String, String>): Long? {
+        return try {
+            val req = Net.newRequest(url, headers).head().build()
+            Net.execute(req).use { resp ->
+                if (!resp.isSuccessful) return null
+                val ranges = resp.header("Accept-Ranges") ?: return null
+                if (!ranges.contains("bytes", ignoreCase = true)) return null
+                resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private suspend fun downloadParallel(
+        url: String,
+        headers: Map<String, String>,
+        dest: File,
+        totalSize: Long,
+        onProgress: (Float?, Long) -> Unit
+    ) = coroutineScope {
+        val chunkCount = 4
+        val chunkSize = (totalSize + chunkCount - 1) / chunkCount
+        val dir = File(context.cacheDir, "chunks_${partialFileFor(url).nameWithoutExtension}").apply { mkdirs() }
+        val chunkFiles = (0 until chunkCount).map { idx ->
+            val start = idx * chunkSize
+            val end = minOf(start + chunkSize, totalSize) - 1
+            val expected = end - start + 1
+            val file = File(dir, "part$idx.part")
+            val existing = if (file.exists()) file.length() else 0L
+            if (existing > expected) file.delete()
+            file
+        }
+        val downloaded = java.util.concurrent.atomic.AtomicLong(0)
+        chunkFiles.forEachIndexed { idx, file ->
+            val start = idx * chunkSize
+            val end = minOf(start + chunkSize, totalSize) - 1
+            val expected = end - start + 1
+            val len = if (file.exists()) file.length() else 0L
+            if (len in 0..expected) downloaded.addAndGet(len)
+        }
+        val jobs = chunkFiles.mapIndexed { idx, chunkFile ->
+            async(Dispatchers.IO) {
+                val start = idx * chunkSize
+                val end = minOf(start + chunkSize, totalSize) - 1
+                val expected = end - start + 1
+                var attempt = 0
+                while (true) {
+                    try {
+                        val existing = if (chunkFile.exists()) chunkFile.length() else 0L
+                        if (existing >= expected) break
+                        val rangeStart = start + existing
+                        val reqHeaders = headers + ("Range" to "bytes=$rangeStart-$end")
+                        val request = Net.newRequest(url, reqHeaders).get().build()
+                        Net.execute(request).use { resp ->
+                            if (!resp.isSuccessful) throw IOException(
+                                "Download failed: HTTP ${resp.code} from ${resp.request.url.host}"
+                            )
+                            val append = resp.code == 206 && existing > 0
+                            val body = resp.body ?: throw IOException("Empty response body")
+                            body.byteStream().use { input ->
+                                FileOutputStream(chunkFile, append).use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        coroutineContext.ensureActive()
+                                        val read = input.read(buf)
+                                        if (read < 0) break
+                                        out.write(buf, 0, read)
+                                        val done = downloaded.addAndGet(read.toLong())
+                                        onProgress(done.toFloat() / totalSize, done)
+                                    }
+                                }
+                            }
+                        }
+                        if (chunkFile.length() >= expected) break
+                        throw IOException("Chunk incomplete")
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val msg = e.message ?: ""
+                        if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410")) throw e
+                        attempt++
+                        if (attempt >= 3) throw e
+                        delay(1000L * attempt)
+                    }
+                }
+            }
+        }
+        jobs.awaitAll()
+        dest.parentFile?.mkdirs()
+        dest.outputStream().use { out ->
+            for (chunkFile in chunkFiles) {
+                chunkFile.inputStream().use { it.copyTo(out) }
+            }
+        }
+        chunkFiles.forEach { it.delete() }
+        dir.delete()
+        onProgress(1f, totalSize)
+    }
+
     /** Downloads with up to 3 attempts, resuming from the partial file when the server supports Range. */
     private suspend fun downloadRaw(
         url: String,
@@ -277,6 +380,19 @@ class Downloader(private val context: Context) {
         onProgress: (Float?, Long) -> Unit
     ) {
         dest.parentFile?.mkdirs()
+        if (!dest.exists() || dest.length() == 0L) {
+            val total = probeRange(url, headers)
+            if (total != null && total > 20L * 1024 * 1024) {
+                try {
+                    downloadParallel(url, headers, dest, total, onProgress)
+                    return
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    dest.delete()
+                }
+            }
+        }
         var attempt = 0
         while (true) {
             try {

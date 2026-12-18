@@ -217,6 +217,84 @@ object ScriptStore {
     }
 }
 
+data class EditorPreset(
+    val name: String,
+    val brightness: Float = 0f,
+    val contrast: Float = 1f,
+    val saturation: Float = 1f,
+    val warmth: Float = 0f,
+    val origGain: Float = 1f,
+    val voiceGain: Float = 1f,
+    val rotation: Int = 0,
+    val speed: Float = 1f,
+    val transitions: Boolean = true
+)
+
+object EditorPresets {
+    private const val PREFS = "editor_presets"
+    private const val KEY = "list"
+
+    fun load(context: Context): List<EditorPreset> {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY, null) ?: return emptyList()
+        val result = mutableListOf<EditorPreset>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                result.add(
+                    EditorPreset(
+                        name = o.optString("name"),
+                        brightness = o.optDouble("brightness", 0.0).toFloat(),
+                        contrast = o.optDouble("contrast", 1.0).toFloat(),
+                        saturation = o.optDouble("saturation", 1.0).toFloat(),
+                        warmth = o.optDouble("warmth", 0.0).toFloat(),
+                        origGain = o.optDouble("origGain", 1.0).toFloat(),
+                        voiceGain = o.optDouble("voiceGain", 1.0).toFloat(),
+                        rotation = o.optInt("rotation", 0),
+                        speed = o.optDouble("speed", 1.0).toFloat(),
+                        transitions = o.optBoolean("transitions", true)
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun save(context: Context, presets: List<EditorPreset>) {
+        val arr = JSONArray()
+        for (p in presets) {
+            arr.put(
+                JSONObject()
+                    .put("name", p.name)
+                    .put("brightness", p.brightness.toDouble())
+                    .put("contrast", p.contrast.toDouble())
+                    .put("saturation", p.saturation.toDouble())
+                    .put("warmth", p.warmth.toDouble())
+                    .put("origGain", p.origGain.toDouble())
+                    .put("voiceGain", p.voiceGain.toDouble())
+                    .put("rotation", p.rotation)
+                    .put("speed", p.speed.toDouble())
+                    .put("transitions", p.transitions)
+            )
+        }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY, arr.toString()).apply()
+    }
+
+    fun add(context: Context, preset: EditorPreset): List<EditorPreset> {
+        val updated = load(context).filter { it.name != preset.name } + preset
+        save(context, updated)
+        return updated
+    }
+
+    fun remove(context: Context, name: String): List<EditorPreset> {
+        val updated = load(context).filter { it.name != name }
+        save(context, updated)
+        return updated
+    }
+}
+
 /** Maps a video's canonical source URL to its downloaded .srt file (in app files). */
 object SubtitleStore {
     private const val PREFS = "subtitle_map"

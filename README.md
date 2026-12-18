@@ -14,7 +14,7 @@ Owner: **SEEKER OF TRUTH**
 
 ## Download APK
 
-**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v5.1.0.apk
+**Latest release:** https://github.com/wegalad-netizen/snapvault/releases/latest/download/SnapVault-v6.0.0.apk
 
 The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in the file list above, and every build is published on the [Releases page](../../releases).
 
@@ -32,7 +32,7 @@ The same APK file is also in this repo as [`SnapVault.apk`](SnapVault.apk) in th
 - Extract audio (M4A/WAV) and trim/export clips from Library; organize files into projects with notes and favorites
 - Practice extras: tap-to-seek waveform with visible loop region, saved voice presets (speed/pitch), audio-only mode, loop-this-line from subtitles, favorite takes with WAV export
 - **Voice-over studio:** record takes synced to the video position and export a mixed voice-over WAV (`Mix VO` on any take); **basic voice remover** (center-channel cancellation) exports a voice-reduced WAV from Library
-- **CapCut-style editor** (`Edit video` in Library): CapCut-like layout (preview on top, timeline with filmstrip + draggable trim handles + waveform/playhead + voice/music tracks, bottom tool tabs: Edit / Audio / Voice / Music / Speed), **split clips at the playhead into segments** (select/delete/undo, per-clip speed, boundaries on the timeline), record voice-over onto the video at the playhead, add background music from your Library, balance original vs. voice volume, rotate, and export an edited MP4
+- **CapCut-style editor** (`Edit video` in Library): CapCut-like layout (preview on top, timeline with filmstrip + draggable trim handles + waveform/playhead + voice/music tracks, bottom tool tabs: Edit / Audio / Voice / Music / Speed), **split clips at the playhead into segments** (select/delete/undo, per-clip speed, boundaries on the timeline), record voice-over onto the video at the playhead, add background music from your Library, balance original vs. voice volume, rotate, custom filter sliders, fade transitions, undo/redo, custom burned-in text with position/color/size, format crop (9:16/1:1/16:9), multi-take mixing, style presets, and export an edited MP4 — with parallel chunked downloads for large files and nightly live extractor smoke tests
 - Simple **in-app audio player** for downloaded audio files (seek bar + ±10s skips)
 - **WhatsApp Status downloader** (Status tab): scan WhatsApp Status folders, view them in a WhatsApp-style full-screen story viewer (segmented progress bars, tap left/right to move, auto-advance, swipe-down to close, save/share in-viewer), save individual or all new ones into Movies/Pictures/SnapVault (Android “All files access” permission)
 - Freeze-frame export (save current frame as JPG from the editor); slimmed release APK via R8 shrinking; faster parallel stats/update checks

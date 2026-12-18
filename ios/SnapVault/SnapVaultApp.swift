@@ -1011,28 +1011,33 @@ enum Downloader {
 
     static func exportEdited(sourceURL: URL, baseName: String, trimStart: Double, trimEnd: Double,
                              voiceURL: URL?, voiceOffset: Double, musicURL: URL?, musicOffset: Double,
-                             origGain: Float, voiceGain: Float) async throws -> URL {
+                             origGain: Float, voiceGain: Float,
+                             segments: [(start: Double, end: Double)] = []) async throws -> URL {
         let asset = AVURLAsset(url: sourceURL)
         let composition = AVMutableComposition()
-        let range = CMTimeRange(
-            start: CMTime(seconds: max(0, trimStart), preferredTimescale: 600),
-            duration: CMTime(seconds: max(0, trimEnd - trimStart), preferredTimescale: 600)
-        )
+        let segs: [(start: Double, end: Double)] = segments.isEmpty ? [(trimStart, trimEnd)] : segments
         guard let vTrack = asset.tracks(withMediaType: .video).first,
               let cv = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw exMsg("No video track in that file")
         }
-        try cv.insertTimeRange(range, of: vTrack, at: .zero)
+        var placements: [(start: Double, end: Double, at: Double)] = []
+        var cursor: Double = 0
+        for seg in segs {
+            let dur = max(0, seg.end - seg.start)
+            let r = CMTimeRange(start: CMTime(seconds: seg.start, preferredTimescale: 600),
+                                duration: CMTime(seconds: dur, preferredTimescale: 600))
+            try cv.insertTimeRange(r, of: vTrack, at: CMTime(seconds: cursor, preferredTimescale: 600))
+            placements.append((seg.start, seg.end, cursor))
+            cursor += dur
+        }
 
         var mixParams: [AVMutableAudioMixInputParameters] = []
         func addAudioTrack(url: URL, sourceStart: Double, duration: Double, at: Double, volume: Float) {
             let a = AVURLAsset(url: url)
             guard let src = a.tracks(withMediaType: .audio).first,
                   let ct = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return }
-            let srcRange = CMTimeRange(
-                start: CMTime(seconds: max(0, sourceStart), preferredTimescale: 600),
-                duration: CMTime(seconds: max(0, duration), preferredTimescale: 600)
-            )
+            let srcRange = CMTimeRange(start: CMTime(seconds: max(0, sourceStart), preferredTimescale: 600),
+                                       duration: CMTime(seconds: max(0, duration), preferredTimescale: 600))
             try? ct.insertTimeRange(srcRange, of: src, at: CMTime(seconds: max(0, at), preferredTimescale: 600))
             let p = AVMutableAudioMixInputParameters(track: ct)
             p.setVolume(volume, at: .zero)
@@ -1040,27 +1045,35 @@ enum Downloader {
         }
         if let oa = asset.tracks(withMediaType: .audio).first,
            let ct = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-            try? ct.insertTimeRange(range, of: oa, at: .zero)
-            let p = AVMutableAudioMixInputParameters(track: ct)
-            p.setVolume(origGain, at: .zero)
-            mixParams.append(p)
+            for p in placements {
+                let r = CMTimeRange(start: CMTime(seconds: p.start, preferredTimescale: 600),
+                                    duration: CMTime(seconds: p.end - p.start, preferredTimescale: 600))
+                try? ct.insertTimeRange(r, of: oa, at: CMTime(seconds: p.at, preferredTimescale: 600))
+            }
+            let param = AVMutableAudioMixInputParameters(track: ct)
+            param.setVolume(origGain, at: .zero)
+            mixParams.append(param)
         }
         if let voiceURL = voiceURL {
             let vDur = AVURLAsset(url: voiceURL).duration.seconds
-            let segStart = max(voiceOffset, trimStart)
-            let segEnd = min(voiceOffset + vDur, trimEnd)
-            if segEnd > segStart {
-                addAudioTrack(url: voiceURL, sourceStart: segStart - voiceOffset,
-                              duration: segEnd - segStart, at: segStart - trimStart, volume: voiceGain)
+            for p in placements {
+                let segStart = max(voiceOffset, p.start)
+                let segEnd = min(voiceOffset + vDur, p.end)
+                if segEnd > segStart {
+                    addAudioTrack(url: voiceURL, sourceStart: segStart - voiceOffset,
+                                  duration: segEnd - segStart, at: p.at + (segStart - p.start), volume: voiceGain)
+                }
             }
         }
         if let musicURL = musicURL {
             let mDur = AVURLAsset(url: musicURL).duration.seconds
-            let segStart = max(musicOffset, trimStart)
-            let segEnd = min(musicOffset + mDur, trimEnd)
-            if segEnd > segStart {
-                addAudioTrack(url: musicURL, sourceStart: segStart - musicOffset,
-                              duration: segEnd - segStart, at: segStart - trimStart, volume: 0.7)
+            for p in placements {
+                let segStart = max(musicOffset, p.start)
+                let segEnd = min(musicOffset + mDur, p.end)
+                if segEnd > segStart {
+                    addAudioTrack(url: musicURL, sourceStart: segStart - musicOffset,
+                                  duration: segEnd - segStart, at: p.at + (segStart - p.start), volume: 0.7)
+                }
             }
         }
         let audioMix = AVMutableAudioMix()
@@ -1795,6 +1808,8 @@ struct EditorView: View {
     @State private var durationSec: Double = 0
     @State private var trimStart: Double = 0
     @State private var trimEnd: Double = 0
+    @State private var segments: [(start: Double, end: Double)] = []
+    @State private var selectedSegment = 0
     @State private var origGain: Float = 1
     @State private var voiceGain: Float = 1
     @State private var voiceURL: URL? = nil
@@ -1864,7 +1879,8 @@ struct EditorView: View {
                     musicURL: musicURL,
                     musicOffset: musicOffset,
                     origGain: origGain,
-                    voiceGain: voiceGain
+                    voiceGain: voiceGain,
+                    segments: segments
                 )
                 statusText = "Saved edited video to SnapVault folder"
             } catch {
@@ -1894,7 +1910,51 @@ struct EditorView: View {
                     }
                     Text("Trim").font(.headline)
                     Slider(value: $trimStart, in: 0...max(1, durationSec))
+                        .onChange(of: trimStart) { _ in
+                            if segments.indices.contains(selectedSegment) {
+                                segments[selectedSegment] = (trimStart, trimEnd)
+                            }
+                        }
                     Slider(value: $trimEnd, in: 0...max(1, durationSec))
+                        .onChange(of: trimEnd) { _ in
+                            if segments.indices.contains(selectedSegment) {
+                                segments[selectedSegment] = (trimStart, trimEnd)
+                            }
+                        }
+                    Text("Clips (segments)").font(.headline)
+                    HStack {
+                        Button("Split at playhead") {
+                            guard segments.indices.contains(selectedSegment), let player = player else { return }
+                            let t = player.currentTime().seconds
+                            let seg = segments[selectedSegment]
+                            guard t > seg.start + 0.3, t < seg.end - 0.3 else { return }
+                            segments[selectedSegment] = (seg.start, t)
+                            segments.insert((t, seg.end), at: selectedSegment + 1)
+                            selectedSegment += 1
+                            trimStart = segments[selectedSegment].start
+                            trimEnd = segments[selectedSegment].end
+                        }
+                        Button("Delete clip") {
+                            guard segments.count > 1 else { return }
+                            segments.remove(at: selectedSegment)
+                            selectedSegment = min(selectedSegment, segments.count - 1)
+                            trimStart = segments[selectedSegment].start
+                            trimEnd = segments[selectedSegment].end
+                        }
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(segments.indices, id: \.self) { idx in
+                                Button("#\(idx + 1) \(formatDuration(Int(segments[idx].start)))–\(formatDuration(Int(segments[idx].end)))") {
+                                    selectedSegment = idx
+                                    trimStart = segments[idx].start
+                                    trimEnd = segments[idx].end
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(idx == selectedSegment ? .accentColor : .gray)
+                            }
+                        }
+                    }
                     Text("Original volume \(Int(origGain * 100))%")
                     Slider(value: $origGain, in: 0...1)
                     Text("Your voice \(Int(voiceGain * 100))%")
@@ -1961,6 +2021,7 @@ struct EditorView: View {
                 if d.isFinite {
                     durationSec = d
                     if trimEnd == 0 { trimEnd = d }
+                    if segments.isEmpty { segments = [(0, d)] }
                 }
                 if player == nil {
                     player = AVPlayer(url: item.url)
