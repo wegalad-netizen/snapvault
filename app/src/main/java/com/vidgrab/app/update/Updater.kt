@@ -2,6 +2,7 @@ package com.vidgrab.app.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -84,6 +85,14 @@ object Updater {
             }
         }
         val urlValue = apkUrl ?: return@withContext null
+        // Only ever download updates from GitHub: a compromised/odd release JSON
+        // must not be able to point the updater at an arbitrary host.
+        val host = runCatching { Uri.parse(urlValue).host?.lowercase() }.getOrNull()
+        val trustedHost = host != null && (
+            host == "github.com" || host.endsWith(".github.com") ||
+                host == "githubusercontent.com" || host.endsWith(".githubusercontent.com")
+            )
+        if (!trustedHost) return@withContext null
         Release(
             tagName = tag,
             versionName = name.ifBlank { tag },
@@ -105,7 +114,7 @@ object Updater {
             .url(release.apkUrl)
             .header("User-Agent", "SnapVault/${localVersion(context)}")
             .get().build()
-        Net.execute(request).use { resp ->
+        Net.executeDownload(request).use { resp ->
             if (!resp.isSuccessful) throw IOException("Update download failed: HTTP ${resp.code}")
             val body = resp.body ?: throw IOException("Empty update response")
             val total = body.contentLength().takeIf { it > 0 } ?: -1L
@@ -124,7 +133,32 @@ object Updater {
                 }
             }
         }
+        if (!verifyApk(context, dest)) {
+            dest.delete()
+            throw IOException("Update APK failed verification (wrong app or signing certificate)")
+        }
         dest
+    }
+
+    /**
+     * True when [apk] is this same app and signed with a certificate this install
+     * trusts. Guards against corrupted downloads and spoofed update assets.
+     */
+    fun verifyApk(context: Context, apk: File): Boolean {
+        if (!apk.exists() || apk.length() == 0L) return false
+        return try {
+            val pm = context.packageManager
+            val archive = pm.getPackageArchiveInfo(
+                apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES
+            ) ?: return false
+            if (archive.packageName != context.packageName) return false
+            val installed = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val localCerts = installed.signingInfo?.apkContentsSigners.orEmpty().map { it.toByteArray() }
+            val remoteCerts = archive.signingInfo?.apkContentsSigners.orEmpty().map { it.toByteArray() }
+            localCerts.isNotEmpty() && remoteCerts.any { r -> localCerts.any { l -> l.contentEquals(r) } }
+        } catch (e: Exception) {
+            false
+        }
     }
 
     fun canInstall(context: Context): Boolean {

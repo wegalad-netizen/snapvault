@@ -751,29 +751,42 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                 holder.surfaceTexture = st
+                                // Release any previous player (surface recreated on rotation).
+                                runCatching { holder.player?.release() }
+                                holder.player = null
                                 val mp = MediaPlayer()
                                 holder.player = mp
-                                mp.setSurface(Surface(st))
-                                mp.setDataSource(ctx, Uri.parse(fileUri))
-                                mp.setOnPreparedListener { player ->
-                                    prepared = true
-                                    durationMs = player.duration.toLong().coerceAtLeast(0L)
-                                    player.start()
-                                    isPlaying = true
-                                }
-                                mp.setOnCompletionListener {
-                                    isPlaying = false
-                                    positionMs = durationMs
-                                }
-                                mp.setOnErrorListener { _, _, _ ->
+                                try {
+                                    mp.setSurface(Surface(st))
+                                    mp.setDataSource(ctx, Uri.parse(fileUri))
+                                    mp.setOnPreparedListener { player ->
+                                        prepared = true
+                                        durationMs = player.duration.toLong().coerceAtLeast(0L)
+                                        player.start()
+                                        isPlaying = true
+                                    }
+                                    mp.setOnCompletionListener {
+                                        isPlaying = false
+                                        positionMs = durationMs
+                                    }
+                                    mp.setOnErrorListener { _, _, _ ->
+                                        Toast.makeText(ctx, "Cannot play this file", Toast.LENGTH_LONG).show()
+                                        true
+                                    }
+                                    mp.prepareAsync()
+                                } catch (e: Exception) {
+                                    runCatching { mp.release() }
+                                    holder.player = null
                                     Toast.makeText(ctx, "Cannot play this file", Toast.LENGTH_LONG).show()
-                                    true
                                 }
-                                mp.prepareAsync()
                             }
 
                             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
-                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
+                            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                runCatching { holder.player?.release() }
+                                holder.player = null
+                                return true
+                            }
                             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                         }
                     }
@@ -888,8 +901,11 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                                     change.consume()
                                     if (durationSec > 0 && size.width > 0) {
                                         val deltaSec = dragAmount / size.width * durationSec
+                                        // Read live state: effectiveEndSec is a composition-time
+                                        // value and would be stale mid-gesture.
+                                        val currentEnd = if (trimEndSec < 0f) durationSec else trimEndSec
                                         trimStartSec = (trimStartSec + deltaSec)
-                                            .coerceIn(0f, (effectiveEndSec - 0.5f).coerceAtLeast(0f))
+                                            .coerceIn(0f, (currentEnd - 0.5f).coerceAtLeast(0f))
                                         commitTrimToSegment()
                                     }
                                 }
@@ -907,7 +923,9 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                                     change.consume()
                                     if (durationSec > 0 && size.width > 0) {
                                         val deltaSec = dragAmount / size.width * durationSec
-                                        trimEndSec = (effectiveEndSec + deltaSec)
+                                        // Accumulate from live state, not the stale composition value.
+                                        val currentEnd = if (trimEndSec < 0f) durationSec else trimEndSec
+                                        trimEndSec = (currentEnd + deltaSec)
                                             .coerceIn(trimStartSec + 0.5f, durationSec)
                                         commitTrimToSegment()
                                     }
@@ -1012,9 +1030,12 @@ fun EditorScreen(fileUri: String, title: String, onBack: () -> Unit) {
                                     change.consume()
                                     if (durationMs > 0 && size.width > 0) {
                                         val deltaMs = (dragAmount / size.width * durationMs).toLong()
-                                        voiceTake = take.copy(
-                                            startOffsetMs = (take.startOffsetMs + deltaMs).coerceIn(0L, durationMs)
-                                        )
+                                        voiceTake = voiceTake?.let { current ->
+                                            current.copy(
+                                                startOffsetMs = (current.startOffsetMs + deltaMs)
+                                                    .coerceIn(0L, durationMs)
+                                            )
+                                        }
                                     }
                                 }
                             }

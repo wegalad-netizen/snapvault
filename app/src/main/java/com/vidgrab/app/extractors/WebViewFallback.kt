@@ -45,7 +45,8 @@ object WebViewFallback {
                     }
                 }
                 cont.invokeOnCancellation {
-                    runCatching { webView.destroy() }
+                    // Runs on the cancelling thread; WebView must be touched on its own (main) thread.
+                    webView.post { runCatching { webView.destroy() } }
                 }
                 webView.loadUrl(url)
             }
@@ -95,7 +96,8 @@ object WebViewFallback {
                         }
                     }
                     cont.invokeOnCancellation {
-                        runCatching { webView.destroy() }
+                        // Runs on the cancelling thread; WebView must be touched on its own (main) thread.
+                        webView.post { runCatching { webView.destroy() } }
                     }
                     webView.loadUrl(url)
                 }

@@ -167,26 +167,32 @@ fun AudioPlayerScreen(uriString: String, title: String, onBack: () -> Unit) {
     LaunchedEffect(uriString) {
         val mp = MediaPlayer()
         holder.player = mp
-        mp.setDataSource(context, Uri.parse(uriString))
-        mp.setOnPreparedListener { player ->
-            prepared = true
-            durationMs = player.duration.toLong().coerceAtLeast(0L)
-            player.start()
-            isPlaying = true
-        }
-        mp.setOnCompletionListener {
-            isPlaying = false
-            positionMs = durationMs
-        }
-        mp.setOnErrorListener { _, _, _ ->
+        try {
+            mp.setDataSource(context, Uri.parse(uriString))
+            mp.setOnPreparedListener { player ->
+                prepared = true
+                durationMs = player.duration.toLong().coerceAtLeast(0L)
+                player.start()
+                isPlaying = true
+            }
+            mp.setOnCompletionListener {
+                isPlaying = false
+                positionMs = durationMs
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                Toast.makeText(context, "Cannot play this audio file", Toast.LENGTH_LONG).show()
+                true
+            }
+            mp.prepareAsync()
+        } catch (e: Exception) {
+            runCatching { mp.release() }
+            holder.player = null
             Toast.makeText(context, "Cannot play this audio file", Toast.LENGTH_LONG).show()
-            true
         }
-        mp.prepareAsync()
     }
 
-    LaunchedEffect(prepared) {
-        while (prepared) {
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
             val mp = holder.player
             if (mp != null) {
                 runCatching {

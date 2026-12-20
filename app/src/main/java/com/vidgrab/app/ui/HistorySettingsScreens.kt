@@ -68,19 +68,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private fun readLatestDownloadsText(context: android.content.Context, displayNamePrefix: String): String? {
-    val resolver = context.contentResolver
-    val projection = arrayOf(MediaStore.MediaColumns._ID)
-    val cursor = resolver.query(
-        MediaStore.Files.getContentUri("external"), projection,
-        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-        arrayOf("$displayNamePrefix%"),
-        "${MediaStore.MediaColumns.DATE_ADDED} DESC"
-    ) ?: return null
-    return cursor.use { c ->
-        if (!c.moveToFirst()) return null
-        val uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), c.getLong(0))
-        runCatching { resolver.openInputStream(uri)?.bufferedReader()?.readText() }.getOrNull()
-    }
+    return runCatching {
+        val resolver = context.contentResolver
+        val projection = arrayOf(MediaStore.MediaColumns._ID)
+        val cursor = resolver.query(
+            MediaStore.Files.getContentUri("external"), projection,
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+            arrayOf("$displayNamePrefix%"),
+            "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+        ) ?: return null
+        cursor.use { c ->
+            if (!c.moveToFirst()) return null
+            val uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), c.getLong(0))
+            resolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        }
+    }.getOrNull()
 }
 
 @Composable
@@ -202,7 +204,10 @@ fun HistoryScreen(
                                     Spacer(Modifier.height(6.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                         item.fileUri?.let { uri ->
-                                            val isAudioOnly = item.formatLabel.contains("Audio only")
+                                            // formatLabel is "<format> • <kind>", e.g. "Music / audio • Audio".
+                                            val kind = item.formatLabel.substringAfterLast('•').trim()
+                                            val isAudioOnly = kind.startsWith("Audio") ||
+                                                item.formatLabel.contains("Audio only")
                                             TextButton(onClick = {
                                                 if (isAudioOnly) onPlayAudio(uri, item.title)
                                                 else onPlayVideo(uri, item.title, item.sourceUrl)

@@ -5,6 +5,7 @@ import com.vidgrab.app.data.FormatOption
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
 import com.vidgrab.app.network.Net
+import kotlinx.coroutines.CancellationException
 import java.io.IOException
 
 object FacebookExtractor {
@@ -73,6 +74,8 @@ object FacebookExtractor {
                     val (finalUrl, body) = Net.getText(urlOnly, uaHeaders)
                     videoId = findVideoId(finalUrl) ?: findVideoIdInHtml(body)
                     if (videoId != null) break
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) { /* try the next agent */ }
             }
         }
@@ -81,6 +84,8 @@ object FacebookExtractor {
         if (videoId == null && context != null) {
             val candidates = try {
                 WebViewFallback.facebookCandidates(context, urlOnly)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 emptyList()
             }

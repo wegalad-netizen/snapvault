@@ -209,6 +209,9 @@ object DownloadHub {
     }
 
     @Synchronized
+    fun hasPending(): Boolean = queue.isNotEmpty()
+
+    @Synchronized
     fun clearCurrent() {
         currentRequest = null
     }
@@ -228,10 +231,16 @@ object DownloadHub {
     }
 
     fun cancelCurrent(context: Context) {
+        // Cancel first so the writer stops before its partial files are removed.
+        state.job?.cancel()
+        synchronized(this) {
+            pausedRequest = null
+            persistLocked(context)
+        }
+        state.paused = false
         currentRequest?.format?.let { format ->
             runCatching { Downloader(context).deletePartialFiles(format) }
         }
-        state.job?.cancel()
     }
 
     fun resumePaused(context: Context) {
@@ -311,9 +320,13 @@ class DownloadService : Service() {
     @Volatile
     private var processing = false
 
+    @Volatile
+    private var lastStartId = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         startForeground(
             NOTIF_ID,
             buildNotification("Preparing download…", null, "SnapVault download"),
@@ -322,13 +335,13 @@ class DownloadService : Service() {
         synchronized(this) {
             if (!processing) {
                 processing = true
-                serviceScope.launch { processLoop() }
+                serviceScope.launch { processLoop(startId) }
             }
         }
         return START_STICKY
     }
 
-    private suspend fun processLoop() {
+    private suspend fun processLoop(startId: Int) {
         val state = DownloadHub.state
         try {
             while (true) {
@@ -352,6 +365,10 @@ class DownloadService : Service() {
                         DownloadHub.onFinished?.invoke()
                         break
                     } catch (e: CancellationException) {
+                        // A pause/cancel of this download keeps the loop alive. But if the
+                        // whole service scope was cancelled (service destroyed), stop here
+                        // instead of draining the persisted queue item by item.
+                        currentCoroutineContext().ensureActive()
                         if (DownloadHub.pausedRequest == attemptRequest) {
                             state.paused = true
                             state.message = "Paused — tap Resume to continue"
@@ -390,9 +407,18 @@ class DownloadService : Service() {
                 }
             }
         } finally {
-            synchronized(this) { processing = false }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            synchronized(this) {
+                processing = false
+                // A start command may have raced in after the queue looked empty:
+                // keep the service alive for it instead of killing its loop.
+                if (DownloadHub.hasPending()) {
+                    processing = true
+                    serviceScope.launch { processLoop(lastStartId) }
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelfResult(startId)
+                }
+            }
         }
     }
 

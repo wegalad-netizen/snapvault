@@ -60,7 +60,8 @@ fun DownloadScreen(
     db: DatabaseHelper,
     state: DownloadUiState,
     initialUrl: String?,
-    onHistoryChanged: () -> Unit
+    onHistoryChanged: () -> Unit,
+    onInitialUrlConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -116,19 +117,19 @@ fun DownloadScreen(
         if (!initialUrl.isNullOrBlank()) {
             urlText = initialUrl
             fetchVideo()
+            // Consume it: re-entering this tab must not refetch and overwrite user input.
+            onInitialUrlConsumed()
         }
     }
 
     // One-time per launch: offer a supported link already on the clipboard.
     LaunchedEffect(Unit) {
-        if (!DownloadHub.clipboardChecked) {
+        if (!DownloadHub.clipboardChecked && urlText.isEmpty() && initialUrl.isNullOrBlank()) {
             DownloadHub.clipboardChecked = true
-            if (urlText.isEmpty() && initialUrl.isNullOrBlank()) {
-                val clip = clipboard.getText()?.text
-                if (!clip.isNullOrBlank() && UrlUtils.detect(clip) != Platform.UNKNOWN) {
-                    urlText = clip.trim().lines().firstOrNull { it.contains("://") }?.trim() ?: clip.trim()
-                    context.showToast("Link on clipboard — tap Fetch video")
-                }
+            val clip = clipboard.getText()?.text
+            if (!clip.isNullOrBlank() && UrlUtils.detect(clip) != Platform.UNKNOWN) {
+                urlText = clip.trim().lines().firstOrNull { it.contains("://") }?.trim() ?: clip.trim()
+                context.showToast("Link on clipboard — tap Fetch video")
             }
         }
     }

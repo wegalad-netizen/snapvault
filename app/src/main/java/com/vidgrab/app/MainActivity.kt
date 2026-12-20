@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     VidGrabRoot(
                         incomingUrl = incomingUrl,
+                        onIncomingUrlConsumed = { incomingUrl = null },
                         themeMode = themeMode,
                         onThemeModeChange = { mode ->
                             themeMode = mode

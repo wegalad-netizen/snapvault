@@ -49,15 +49,25 @@ class Downloader(private val context: Context) {
     ): HistoryItem = withContext(Dispatchers.IO) {
         val notifId = (System.currentTimeMillis() and 0xFFFF).toInt() + 1000
         val baseName = sanitizeFileName(info.title)
-        val extension = when {
+        // Track the real output container: remux/strip always write MP4, whatever
+        // the source stream was, so the file name and MIME must follow the output.
+        var extension = when {
             format.kind == "Audio" -> if (format.container == "m4a") "m4a" else format.container
             format.container == "webm" -> "webm"
             else -> "mp4"
         }
-        val fileName = "$baseName.$extension"
-        val mime = if (format.kind == "Audio") {
-            if (extension == "m4a") "audio/mp4" else "audio/*"
-        } else if (extension == "webm") "video/webm" else "video/mp4"
+        var mime = when {
+            format.kind == "Audio" -> when (extension) {
+                "m4a", "mp4" -> "audio/mp4"
+                "mp3" -> "audio/mpeg"
+                "webm" -> "audio/webm"
+                "ogg", "opus" -> "audio/ogg"
+                else -> "audio/$extension"
+            }
+            extension == "webm" -> "video/webm"
+            else -> "video/mp4"
+        }
+        fun saveName() = "$baseName.$extension"
 
         if (!includeSound && format.kind == "Audio") {
             throw IOException("Audio-only formats need the sound option turned on")
@@ -82,8 +92,10 @@ class Downloader(private val context: Context) {
                         onProgress(0.96f, "Merging HD video + audio…")
                         remux(videoFile, audioFile, outFile)
                         ensureActive()
+                        extension = "mp4"
+                        mime = "video/mp4"
                         onProgress(0.99f, "Saving to gallery…")
-                        val copied = copyToMediaStore(outFile, fileName, mime, isAudio = false)
+                        val copied = copyToMediaStore(outFile, saveName(), mime, isAudio = false)
                         combinedDone = true
                         copied
                     } catch (e: CancellationException) {
@@ -104,7 +116,7 @@ class Downloader(private val context: Context) {
                                 downloadRaw(fbUrl, format.headers, fbDest) { p, _ ->
                                     onProgress(p, "Downloading video…")
                                 }
-                                fallbackUri = copyToMediaStore(fbDest, fileName, mime, isAudio = false)
+                                fallbackUri = copyToMediaStore(fbDest, saveName(), mime, isAudio = false)
                                 fbDone = true
                                 break
                             } catch (ce: CancellationException) {
@@ -135,7 +147,7 @@ class Downloader(private val context: Context) {
                     downloadRaw(format.videoUrl!!, format.videoHeaders, dest) { p, _ ->
                         onProgress(p, "Downloading video (no sound)…")
                     }
-                    val copied = copyToMediaStore(dest, fileName, mime, isAudio = false)
+                    val copied = copyToMediaStore(dest, saveName(), mime, isAudio = false)
                     silentDone = true
                     copied
                 } finally {
@@ -161,9 +173,11 @@ class Downloader(private val context: Context) {
                             strippedFile = stripped
                             onProgress(null, "Removing sound track…")
                             stripAudio(dest, stripped)
+                            extension = "mp4"
+                            mime = "video/mp4"
                             stripped
                         }
-                        downloadedUri = copyToMediaStore(sourceFile, fileName, mime, format.kind == "Audio")
+                        downloadedUri = copyToMediaStore(sourceFile, saveName(), mime, format.kind == "Audio")
                         break
                     } catch (e: CancellationException) {
                         throw e
@@ -188,7 +202,7 @@ class Downloader(private val context: Context) {
                 title = info.title,
                 sourceUrl = info.sourceUrl,
                 formatLabel = "${format.label} • ${format.kind}" + if (!includeSound) " (no sound)" else "",
-                fileName = fileName,
+                fileName = saveName(),
                 fileUri = uri.toString(),
                 thumbnailUrl = info.thumbnailUrl
             )
@@ -296,80 +310,99 @@ class Downloader(private val context: Context) {
         val chunkCount = 4
         val chunkSize = (totalSize + chunkCount - 1) / chunkCount
         val dir = File(context.cacheDir, "chunks_${partialFileFor(url).nameWithoutExtension}").apply { mkdirs() }
-        val chunkFiles = (0 until chunkCount).map { idx ->
-            val start = idx * chunkSize
-            val end = minOf(start + chunkSize, totalSize) - 1
-            val expected = end - start + 1
-            val file = File(dir, "part$idx.part")
-            val existing = if (file.exists()) file.length() else 0L
-            if (existing > expected) file.delete()
-            file
-        }
-        val downloaded = java.util.concurrent.atomic.AtomicLong(0)
-        chunkFiles.forEachIndexed { idx, file ->
-            val start = idx * chunkSize
-            val end = minOf(start + chunkSize, totalSize) - 1
-            val expected = end - start + 1
-            val len = if (file.exists()) file.length() else 0L
-            if (len in 0..expected) downloaded.addAndGet(len)
-        }
-        val jobs = chunkFiles.mapIndexed { idx, chunkFile ->
-            async(Dispatchers.IO) {
+        try {
+            val chunkFiles = (0 until chunkCount).map { idx ->
                 val start = idx * chunkSize
                 val end = minOf(start + chunkSize, totalSize) - 1
                 val expected = end - start + 1
-                var attempt = 0
-                while (true) {
-                    try {
-                        val existing = if (chunkFile.exists()) chunkFile.length() else 0L
-                        if (existing >= expected) break
-                        val rangeStart = start + existing
-                        val reqHeaders = headers + ("Range" to "bytes=$rangeStart-$end")
-                        val request = Net.newRequest(url, reqHeaders).get().build()
-                        Net.execute(request).use { resp ->
-                            if (!resp.isSuccessful) throw IOException(
-                                "Download failed: HTTP ${resp.code} from ${resp.request.url.host}"
-                            )
-                            val append = resp.code == 206 && existing > 0
-                            val body = resp.body ?: throw IOException("Empty response body")
-                            body.byteStream().use { input ->
-                                FileOutputStream(chunkFile, append).use { out ->
-                                    val buf = ByteArray(64 * 1024)
-                                    while (true) {
-                                        coroutineContext.ensureActive()
-                                        val read = input.read(buf)
-                                        if (read < 0) break
-                                        out.write(buf, 0, read)
-                                        val done = downloaded.addAndGet(read.toLong())
-                                        onProgress(done.toFloat() / totalSize, done)
+                val file = File(dir, "part$idx.part")
+                val existing = if (file.exists()) file.length() else 0L
+                if (existing > expected) file.delete()
+                file
+            }
+            val downloaded = java.util.concurrent.atomic.AtomicLong(0)
+            chunkFiles.forEachIndexed { idx, file ->
+                val start = idx * chunkSize
+                val end = minOf(start + chunkSize, totalSize) - 1
+                val expected = end - start + 1
+                val len = if (file.exists()) file.length() else 0L
+                if (len in 0..expected) downloaded.addAndGet(len)
+            }
+            val jobs = chunkFiles.mapIndexed { idx, chunkFile ->
+                async(Dispatchers.IO) {
+                    val start = idx * chunkSize
+                    val end = minOf(start + chunkSize, totalSize) - 1
+                    val expected = end - start + 1
+                    var attempt = 0
+                    while (true) {
+                        try {
+                            val existing = if (chunkFile.exists()) chunkFile.length() else 0L
+                            if (existing >= expected) break
+                            val rangeStart = start + existing
+                            val reqHeaders = headers + ("Range" to "bytes=$rangeStart-$end")
+                            val request = Net.newRequest(url, reqHeaders).get().build()
+                            Net.executeDownload(request).use { resp ->
+                                // A 200 here means the server ignored our Range: the chunk
+                                // would contain the whole file and the assembled result would
+                                // be corrupt. Abort parallel mode so the caller retries serially.
+                                if (resp.code == 200) throw IOException("Server ignored Range request")
+                                if (!resp.isSuccessful) throw IOException(
+                                    "Download failed: HTTP ${resp.code} from ${resp.request.url.host}"
+                                )
+                                val append = resp.code == 206 && existing > 0
+                                val body = resp.body ?: throw IOException("Empty response body")
+                                body.byteStream().use { input ->
+                                    FileOutputStream(chunkFile, append).use { out ->
+                                        val buf = ByteArray(64 * 1024)
+                                        while (true) {
+                                            coroutineContext.ensureActive()
+                                            val read = input.read(buf)
+                                            if (read < 0) break
+                                            out.write(buf, 0, read)
+                                            val done = downloaded.addAndGet(read.toLong())
+                                            onProgress((done.toFloat() / totalSize).coerceAtMost(0.99f), done)
+                                        }
                                     }
                                 }
                             }
+                            if (chunkFile.length() >= expected) break
+                            throw IOException("Chunk incomplete")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val msg = e.message ?: ""
+                            if (msg.contains("HTTP 403") || msg.contains("HTTP 404") ||
+                                msg.contains("HTTP 410") || msg.contains("ignored Range")
+                            ) throw e
+                            attempt++
+                            if (attempt >= 3) throw e
+                            delay(1000L * attempt)
                         }
-                        if (chunkFile.length() >= expected) break
-                        throw IOException("Chunk incomplete")
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        val msg = e.message ?: ""
-                        if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410")) throw e
-                        attempt++
-                        if (attempt >= 3) throw e
-                        delay(1000L * attempt)
                     }
                 }
             }
-        }
-        jobs.awaitAll()
-        dest.parentFile?.mkdirs()
-        dest.outputStream().use { out ->
-            for (chunkFile in chunkFiles) {
-                chunkFile.inputStream().use { it.copyTo(out) }
+            jobs.awaitAll()
+            dest.parentFile?.mkdirs()
+            dest.outputStream().use { out ->
+                for (chunkFile in chunkFiles) {
+                    chunkFile.inputStream().use { it.copyTo(out) }
+                }
             }
+            val assembled = dest.length()
+            if (assembled != totalSize) {
+                dest.delete()
+                throw IOException("Parallel download incomplete ($assembled of $totalSize bytes)")
+            }
+            chunkFiles.forEach { it.delete() }
+            dir.delete()
+            onProgress(1f, totalSize)
+        } catch (e: CancellationException) {
+            // Keep finished chunks: a later resume continues where this left off.
+            throw e
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw e
         }
-        chunkFiles.forEach { it.delete() }
-        dir.delete()
-        onProgress(1f, totalSize)
     }
 
     /** Downloads with up to 3 attempts, resuming from the partial file when the server supports Range. */
@@ -428,8 +461,15 @@ class Downloader(private val context: Context) {
         onProgress: (Float?, Long) -> Unit
     ) {
         val request = Net.newRequest(url, headers).get().build()
-        Net.execute(request).use { resp ->
-            if (resp.code == 416 && existing > 0) return
+        Net.executeDownload(request).use { resp ->
+            if (resp.code == 416 && existing > 0) {
+                // Range not satisfiable: only complete if the partial file already
+                // matches the total size the server reports; otherwise restart.
+                val total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull()
+                if (total != null && existing == total) return
+                dest.delete()
+                throw IOException("Stale partial file (${existing} bytes); restarting download")
+            }
             if (!resp.isSuccessful) throw IOException(
                 "Download failed: HTTP ${resp.code} from ${resp.request.url.host}")
             val body = resp.body ?: throw IOException("Empty response body")
@@ -552,12 +592,12 @@ class Downloader(private val context: Context) {
         val hasAudio = audioExtractor != null && audioTrack >= 0 && outAudioTrack >= 0
         if (hasAudio) audioExtractor.selectTrack(audioTrack)
 
-        val videoBuffer = java.nio.ByteBuffer.allocate(1024 * 1024)
-        val audioBuffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+        val videoReader = SampleReader(videoExtractor)
+        val audioReader = if (hasAudio) SampleReader(audioExtractor!!) else null
         val info = android.media.MediaCodec.BufferInfo()
 
-        var videoSize = videoExtractor.readSampleData(videoBuffer, 0)
-        var audioSize = if (hasAudio) audioExtractor!!.readSampleData(audioBuffer, 0) else -1
+        var videoSize = videoReader.read()
+        var audioSize = audioReader?.read() ?: -1
 
         while (videoSize >= 0 || audioSize >= 0) {
             val useVideo = when {
@@ -567,16 +607,34 @@ class Downloader(private val context: Context) {
             }
             if (useVideo) {
                 info.set(0, videoSize, videoExtractor.sampleTime.coerceAtLeast(0), syncFlags(videoExtractor))
-                muxer.writeSampleData(outVideoTrack, videoBuffer, info)
+                muxer.writeSampleData(outVideoTrack, videoReader.buffer, info)
                 videoExtractor.advance()
-                videoSize = videoExtractor.readSampleData(videoBuffer, 0)
+                videoSize = videoReader.read()
             } else {
                 val aEx = audioExtractor!!
                 info.set(0, audioSize, aEx.sampleTime.coerceAtLeast(0), syncFlags(aEx))
-                muxer.writeSampleData(outAudioTrack, audioBuffer, info)
+                muxer.writeSampleData(outAudioTrack, audioReader!!.buffer, info)
                 aEx.advance()
-                audioSize = aEx.readSampleData(audioBuffer, 0)
+                audioSize = audioReader.read()
             }
+        }
+    }
+
+    /** Reads samples, growing its buffer when a large keyframe does not fit the default 1 MB. */
+    private class SampleReader(private val extractor: MediaExtractor) {
+        var buffer: java.nio.ByteBuffer = java.nio.ByteBuffer.allocate(1024 * 1024)
+            private set
+
+        fun read(): Int = try {
+            extractor.readSampleData(buffer, 0)
+        } catch (e: IllegalArgumentException) {
+            if (buffer.capacity() >= MAX_BUFFER) throw e
+            buffer = java.nio.ByteBuffer.allocate(minOf(buffer.capacity() * 2, MAX_BUFFER))
+            extractor.readSampleData(buffer, 0)
+        }
+
+        private companion object {
+            const val MAX_BUFFER = 64 * 1024 * 1024
         }
     }
 

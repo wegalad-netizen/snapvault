@@ -27,23 +27,51 @@ class DatabaseHelper(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // Never drop user history on a schema bump: add missing columns in place.
         db.execSQL("DROP TABLE IF EXISTS users")
-        db.execSQL("DROP TABLE IF EXISTS history")
-        onCreate(db)
+        val columns = mutableSetOf<String>()
+        db.rawQuery("PRAGMA table_info(history)", null).use { c ->
+            while (c.moveToNext()) columns.add(c.getString(1))
+        }
+        if (columns.isEmpty()) {
+            onCreate(db)
+            return
+        }
+        if ("thumbnail_url" !in columns) {
+            db.execSQL("ALTER TABLE history ADD COLUMN thumbnail_url TEXT")
+        }
+    }
+
+    private fun historyValues(item: HistoryItem): ContentValues = ContentValues().apply {
+        put("platform", item.platform.name)
+        put("title", item.title)
+        put("source_url", item.sourceUrl)
+        put("format_label", item.formatLabel)
+        put("file_name", item.fileName)
+        put("file_uri", item.fileUri)
+        put("thumbnail_url", item.thumbnailUrl)
+        put("downloaded_at", item.downloadedAt)
     }
 
     fun addHistory(item: HistoryItem): Long {
-        val values = ContentValues().apply {
-            put("platform", item.platform.name)
-            put("title", item.title)
-            put("source_url", item.sourceUrl)
-            put("format_label", item.formatLabel)
-            put("file_name", item.fileName)
-            put("file_uri", item.fileUri)
-            put("thumbnail_url", item.thumbnailUrl)
-            put("downloaded_at", item.downloadedAt)
+        return writableDatabase.insert("history", null, historyValues(item))
+    }
+
+    /** Atomically replaces the whole history (backup restore); returns rows written. */
+    fun replaceHistory(items: List<HistoryItem>): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("history", null, null)
+            var count = 0
+            for (item in items) {
+                if (db.insert("history", null, historyValues(item)) >= 0) count++
+            }
+            db.setTransactionSuccessful()
+            return count
+        } finally {
+            db.endTransaction()
         }
-        return writableDatabase.insert("history", null, values)
     }
 
     fun getHistory(): List<HistoryItem> {

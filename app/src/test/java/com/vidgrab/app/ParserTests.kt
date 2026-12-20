@@ -2,10 +2,17 @@ package com.vidgrab.app
 
 import com.vidgrab.app.data.CookieStore
 import com.vidgrab.app.data.Platform
+import com.vidgrab.app.data.sanitizeFileName
 import com.vidgrab.app.download.ClipExporter
 import com.vidgrab.app.extractors.FacebookExtractor
 import com.vidgrab.app.extractors.TikTokExtractor
+import com.vidgrab.app.extractors.UrlUtils
+import com.vidgrab.app.extractors.decodeHtmlEntities
+import com.vidgrab.app.extractors.unescapeEmbeddedJson
+import com.vidgrab.app.update.Updater
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -50,5 +57,56 @@ class ParserTests {
         assertEquals("hello", info.title)
         assertTrue(info.formats.any { it.url?.contains("720.mp4") == true })
         assertTrue(info.formats.any { it.kind == "Audio" })
+    }
+
+    @Test
+    fun urlDetectionUsesHostNotSubstring() {
+        assertEquals(Platform.UNKNOWN, UrlUtils.detect("https://attacker.example/?tiktok.com"))
+        assertEquals(Platform.UNKNOWN, UrlUtils.detect("https://evil-youtube.com/watch?v=1"))
+        assertEquals(Platform.TIKTOK, UrlUtils.detect("https://www.tiktok.com/@bob/video/123"))
+        assertEquals(Platform.YOUTUBE, UrlUtils.detect("https://m.youtube.com/watch?v=abc"))
+        assertEquals(Platform.YOUTUBE, UrlUtils.detect("youtu.be/abc"))
+        assertEquals(Platform.FACEBOOK, UrlUtils.detect("https://fb.watch/abc"))
+        assertEquals(Platform.UNKNOWN, UrlUtils.detect("just some text"))
+    }
+
+    @Test
+    fun firstUrlFromText() {
+        assertEquals(
+            "https://youtube.com/watch?v=x",
+            UrlUtils.firstUrl("check https://youtube.com/watch?v=x out")
+        )
+        assertEquals("https://youtube.com/watch?v=x", UrlUtils.firstUrl("youtube.com/watch?v=x"))
+        assertNull(UrlUtils.firstUrl("no link here"))
+    }
+
+    @Test
+    fun embeddedJsonAndHtmlEntities() {
+        assertEquals("😀", decodeHtmlEntities("&#x1F600;"))
+        assertEquals("é", decodeHtmlEntities("&#233;"))
+        assertEquals("a\rb\bc", unescapeEmbeddedJson("a\\rb\\bc"))
+    }
+
+    @Test
+    fun versionComparison() {
+        assertTrue(Updater.isNewer("v6.0.1", "6.0.0"))
+        assertTrue(Updater.isNewer("6.10.0", "6.9.9"))
+        assertFalse(Updater.isNewer("6.0.0", "6.0.0"))
+        assertFalse(Updater.isNewer("5.9.9", "6.0.0"))
+    }
+
+    @Test
+    fun crashReportUrlRedaction() {
+        val out = CrashReporter.redactUrls(
+            "failed https://cdn.example.com/video.mp4?token=secret while downloading"
+        )
+        assertTrue(out.contains("https://cdn.example.com/…"))
+        assertFalse(out.contains("token=secret"))
+    }
+
+    @Test
+    fun fileNameSanitizing() {
+        assertEquals("a_b_c", sanitizeFileName("a/b:c"))
+        assertEquals("video", sanitizeFileName("   "))
     }
 }

@@ -9,20 +9,37 @@ import com.vidgrab.app.data.VideoInfo
 class ExtractionException(message: String) : Exception(message)
 
 object UrlUtils {
+    /**
+     * Finds the first http(s) URL in [text] (or turns a bare `host/path` into one).
+     * Used both for platform detection and before fetching, so the URL that is
+     * classified is exactly the URL that gets requested.
+     */
+    fun firstUrl(text: String): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+        Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
+            return m.value.trimEnd(',', '"', '\'', ')', ']', '.')
+        }
+        if (trimmed.any { it.isWhitespace() } || trimmed.contains("://")) return null
+        return if (trimmed.contains('.')) "https://$trimmed" else null
+    }
+
     fun detect(rawUrl: String): Platform {
-        val u = rawUrl.trim().lowercase()
+        val url = firstUrl(rawUrl) ?: return Platform.UNKNOWN
+        val host = runCatching { java.net.URI(url).host?.lowercase()?.trimEnd('.') }
+            .getOrNull() ?: return Platform.UNKNOWN
+        fun matches(domain: String) = host == domain || host.endsWith(".$domain")
         return when {
-            u.contains("youtube.com") || u.contains("youtu.be") -> Platform.YOUTUBE
-            u.contains("tiktok.com") -> Platform.TIKTOK
-            u.contains("facebook.com") || u.contains("fb.watch") || u.contains("fb.com/") -> Platform.FACEBOOK
+            matches("youtube.com") || matches("youtu.be") -> Platform.YOUTUBE
+            matches("tiktok.com") -> Platform.TIKTOK
+            matches("facebook.com") || matches("fb.watch") || matches("fb.com") -> Platform.FACEBOOK
             else -> Platform.UNKNOWN
         }
     }
 
     /** Must be executed on an IO dispatcher (WebView fallback switches to Main internally). */
     suspend fun extract(rawUrl: String, context: Context? = null): VideoInfo {
-        val url = rawUrl.trim()
-        if (url.isBlank()) throw ExtractionException("Paste a video link first")
+        val url = firstUrl(rawUrl) ?: throw ExtractionException("Paste a video link first")
         val platform = detect(url)
         val cookieHeader = CookieStore.get(context, platform)
         return when (platform) {
@@ -36,6 +53,8 @@ object UrlUtils {
                     val html = if (context != null) {
                         try {
                             WebViewFallback.tikTokPage(context, url)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
                         } catch (_: Exception) {
                             null
                         }
@@ -84,6 +103,9 @@ fun unescapeEmbeddedJson(raw: String): String {
                 '\\' -> { sb.append('\\'); i += 2 }
                 'n' -> { sb.append('\n'); i += 2 }
                 't' -> { sb.append('\t'); i += 2 }
+                'r' -> { sb.append('\r'); i += 2 }
+                'b' -> { sb.append('\b'); i += 2 }
+                'f' -> { sb.append('\u000C'); i += 2 }
                 '"' -> { sb.append('"'); i += 2 }
                 else -> { sb.append(raw[i + 1]); i += 2 }
             }
@@ -94,13 +116,16 @@ fun unescapeEmbeddedJson(raw: String): String {
     return sb.toString()
 }
 
+private fun codePointString(code: Int): String? =
+    runCatching { String(Character.toChars(code)) }.getOrNull()
+
 fun decodeHtmlEntities(raw: String): String {
     var s = raw
     s = Regex("&#x([0-9a-fA-F]+);").replace(s) { m ->
-        m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: m.value
+        m.groupValues[1].toIntOrNull(16)?.let { codePointString(it) } ?: m.value
     }
     s = Regex("&#(\\d+);").replace(s) { m ->
-        m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value
+        m.groupValues[1].toIntOrNull()?.let { codePointString(it) } ?: m.value
     }
     return s.replace("&amp;", "&")
         .replace("&quot;", "\"")

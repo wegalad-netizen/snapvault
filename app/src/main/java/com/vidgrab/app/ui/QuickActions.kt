@@ -84,11 +84,9 @@ class QuickDownloadTileService : TileService() {
     private fun updateTile() {
         val tile = qsTile ?: return
         tile.label = "SnapVault download"
-        tile.subtitle = if (ClipboardDownload.peekUrl(this) != null) {
-            "Download clipboard link"
-        } else {
-            "Copy a link first"
-        }
+        // Clipboard reads are restricted in the background on Android 10+, so the
+        // tile can't reliably preview the link; tapping falls back to opening the app.
+        tile.subtitle = "Tap to use copied link"
         tile.state = Tile.STATE_INACTIVE
         tile.updateTile()
     }
@@ -150,10 +148,7 @@ class QuickDownloadWidget : AppWidgetProvider() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
-            views.setTextViewText(
-                R.id.widget_subtitle,
-                if (ClipboardDownload.peekUrl(context) != null) "Tap to download link" else "Copy a video link, then tap"
-            )
+            views.setTextViewText(R.id.widget_subtitle, "Tap to download a copied link")
             manager.updateAppWidget(widgetId, views)
         }
     }

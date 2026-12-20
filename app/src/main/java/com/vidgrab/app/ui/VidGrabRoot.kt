@@ -24,11 +24,13 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.material.icons.Icons
@@ -69,6 +71,7 @@ class UpdateUiState {
 @Composable
 fun VidGrabRoot(
     incomingUrl: String?,
+    onIncomingUrlConsumed: () -> Unit,
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit
 ) {
@@ -173,11 +176,19 @@ fun VidGrabRoot(
 
     // Silent update check once per launch.
     LaunchedEffect(Unit) {
-        DownloadHub.onFinished = { historyRefresh++ }
         DownloadHub.restore(context)
         checkForUpdates(manual = false)
         val report = withContext(Dispatchers.IO) { CrashReporter.readReport(context) }
         if (!report.isNullOrBlank()) crashReport = report
+    }
+
+    // The service invokes this from an IO thread; hop to Main and clear it on dispose.
+    val finishedScope = rememberCoroutineScope()
+    DisposableEffect(Unit) {
+        DownloadHub.onFinished = {
+            finishedScope.launch { historyRefresh++ }
+        }
+        onDispose { DownloadHub.onFinished = null }
     }
 
     if (updateState.showUpdateDialog && updateState.available != null) {
@@ -349,7 +360,8 @@ fun VidGrabRoot(
                     db = db,
                     state = downloadState,
                     initialUrl = incomingUrl,
-                    onHistoryChanged = { historyRefresh++ }
+                    onHistoryChanged = { historyRefresh++ },
+                    onInitialUrlConsumed = onIncomingUrlConsumed
                 )
                 1 -> LibraryScreen(
                     onPlay = { file ->

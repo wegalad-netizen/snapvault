@@ -27,6 +27,17 @@ object Net {
     const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+    /**
+     * Client for long-running transfers (media downloads, APK updates). The shared
+     * [client] caps a whole call at 180 s, which aborts big downloads mid-stream on
+     * slow connections; here only connect/read/write stalls are bounded.
+     */
+    val downloadClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     /** Short-timeout client for quick best-effort calls (stats, update checks). */
     val shortClient: OkHttpClient by lazy {
         client.newBuilder()
@@ -38,10 +49,10 @@ object Net {
 
     fun fetchTextShort(request: Request): Pair<String, String> {
         shortClient.newCall(request).execute().use { resp ->
-            val body = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code} while fetching ${request.url}")
             }
+            val body = resp.body?.string() ?: ""
             return resp.request.url.toString() to body
         }
     }
@@ -55,10 +66,10 @@ object Net {
     /** Executes a request and returns (finalUrl, body). Throws on non-2xx. */
     fun fetchText(request: Request): Pair<String, String> {
         client.newCall(request).execute().use { resp ->
-            val body = resp.body?.string() ?: ""
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code} while fetching ${request.url}")
             }
+            val body = resp.body?.string() ?: ""
             return resp.request.url.toString() to body
         }
     }
@@ -70,4 +81,7 @@ object Net {
         fetchText(newRequest(url, headers).post(body).build())
 
     fun execute(request: Request): Response = client.newCall(request).execute()
+
+    /** Executes a long-running transfer (media download, APK update) without an overall call timeout. */
+    fun executeDownload(request: Request): Response = downloadClient.newCall(request).execute()
 }

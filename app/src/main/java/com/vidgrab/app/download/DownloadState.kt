@@ -15,7 +15,7 @@ class DownloadUiState {
     var completedUri by mutableStateOf<String?>(null)
     var queuedCount by mutableStateOf(0)
     var paused by mutableStateOf(false)
-    var job: Job? = null
+    @Volatile var job: Job? = null
 
     fun begin(title: String) {
         active = true

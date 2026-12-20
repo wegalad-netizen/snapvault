@@ -127,6 +127,7 @@ object Backup {
                     val takesObj = root.optJSONObject("takes")
                     if (takesObj != null) {
                         val usedNames = mutableSetOf<String>()
+                        val manifest = JSONArray()
                         val keys = takesObj.keys()
                         while (keys.hasNext()) {
                             val raw = takesObj.optString(keys.next())
@@ -141,8 +142,14 @@ object Backup {
                                     zip.putNextEntry(ZipEntry("takes/$entryName"))
                                     f.inputStream().use { it.copyTo(zip) }
                                     zip.closeEntry()
+                                    manifest.put(JSONObject().put("entry", entryName).put("original", path))
                                 }
                             }
+                        }
+                        if (manifest.length() > 0) {
+                            zip.putNextEntry(ZipEntry("takes_manifest.json"))
+                            zip.write(manifest.toString().toByteArray(Charsets.UTF_8))
+                            zip.closeEntry()
                         }
                     }
                 }
@@ -156,14 +163,11 @@ object Backup {
     suspend fun importBackup(context: Context, json: String): Int = withContext(Dispatchers.IO) {
         val root = JSONObject(json)
         val db = DatabaseHelper(context)
-        db.clearHistory()
         var count = 0
-        val historyArr = root.optJSONArray("history")
-        if (historyArr != null) {
-            for (item in historyFromJson(historyArr.toString())) {
-                db.addHistory(item)
-                count++
-            }
+        // Only replace existing history once the incoming history parsed cleanly,
+        // so a corrupt or partial backup can never wipe the user's downloads.
+        root.optJSONArray("history")?.let { historyArr ->
+            count = db.replaceHistory(historyFromJson(historyArr.toString()))
         }
         restorePrefsMap(context, "library_meta", root.optJSONObject("libraryMeta"))
         restorePrefsMap(context, "practice_bookmarks", root.optJSONObject("bookmarks"))
@@ -203,20 +207,41 @@ object Backup {
         }
         var jsonText: String? = null
         val restoredByName = mutableMapOf<String, File>()
+        val manifest = mutableMapOf<String, String>() // original take path -> zip entry name
         ZipInputStream(bytes.inputStream()).use { zip ->
             var entry = zip.nextEntry
+            var totalRestored = 0L
             while (entry != null) {
                 val entryName = entry.name
-                if (entryName == "backup.json") {
-                    jsonText = zip.readBytes().toString(Charsets.UTF_8)
-                } else if (entryName.startsWith("takes/")) {
-                    val outFile = File(
-                        context.applicationContext.filesDir,
-                        "restored_takes/${entryName.removePrefix("takes/")}"
-                    )
-                    outFile.parentFile?.mkdirs()
-                    outFile.outputStream().use { out -> zip.copyTo(out) }
-                    restoredByName[outFile.name] = outFile
+                when {
+                    entryName == "backup.json" ->
+                        jsonText = zip.readCapped(MAX_BACKUP_JSON).toString(Charsets.UTF_8)
+                    entryName == "takes_manifest.json" -> runCatching {
+                        val arr = JSONArray(zip.readCapped(MAX_BACKUP_JSON).toString(Charsets.UTF_8))
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            manifest[o.optString("original")] = o.optString("entry")
+                        }
+                    }
+                    entryName.startsWith("takes/") -> {
+                        // Use only the leaf name: a crafted "../" entry can never escape.
+                        val leaf = entryName.removePrefix("takes/").substringAfterLast('/')
+                        if (leaf.isNotBlank() && leaf != "." && leaf != "..") {
+                            val outDir = File(context.applicationContext.filesDir, "restored_takes")
+                                .apply { mkdirs() }
+                            var outFile = File(outDir, leaf)
+                            var n = 1
+                            while (outFile.exists()) outFile = File(outDir, "${n++}_$leaf")
+                            totalRestored += outFile.outputStream().use { out ->
+                                zip.copyCapped(out, MAX_TAKE_BYTES)
+                            }
+                            if (totalRestored > MAX_TOTAL_RESTORE) {
+                                outFile.delete()
+                                throw IOException("Backup is too large")
+                            }
+                            restoredByName[entryName.removePrefix("takes/")] = outFile
+                        }
+                    }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
@@ -224,7 +249,7 @@ object Backup {
         }
         val parsed = jsonText ?: throw IOException("backup.json missing in zip")
         val count = importBackup(context, parsed)
-        // Remap restored takes to their new file paths.
+        // Remap restored takes to their new file paths (manifest first, name as fallback).
         val prefs = context.applicationContext.getSharedPreferences("practice_takes", Context.MODE_PRIVATE)
         for ((key, value) in prefs.all) {
             val raw = value as? String ?: continue
@@ -232,12 +257,47 @@ object Backup {
                 val arr = JSONArray(raw)
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val restored = restoredByName[File(obj.optString("path")).name]
+                    val original = obj.optString("path")
+                    val restored = manifest[original]?.let { restoredByName[it] }
+                        ?: restoredByName[File(original).name]
                     if (restored != null) obj.put("path", restored.absolutePath)
                 }
                 prefs.edit().putString(key, arr.toString()).apply()
             }
         }
         count
+    }
+
+    private const val MAX_BACKUP_JSON = 32L * 1024 * 1024
+    private const val MAX_TAKE_BYTES = 256L * 1024 * 1024
+    private const val MAX_TOTAL_RESTORE = 2L * 1024 * 1024 * 1024
+
+    /** Reads a zip entry fully, refusing entries larger than [max]. */
+    private fun ZipInputStream.readCapped(max: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = read(buf)
+            if (n < 0) break
+            total += n
+            if (total > max) throw IOException("Backup entry exceeds size limit")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** Copies a zip entry to [out], refusing entries larger than [max]. */
+    private fun ZipInputStream.copyCapped(out: java.io.OutputStream, max: Long): Long {
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        while (true) {
+            val n = read(buf)
+            if (n < 0) break
+            total += n
+            if (total > max) throw IOException("Backup take exceeds size limit")
+            out.write(buf, 0, n)
+        }
+        return total
     }
 }

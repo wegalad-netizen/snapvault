@@ -427,8 +427,12 @@ fun StatusScreen() {
                         .fillMaxSize()
                         .background(Color.Black)
                         .pointerInput(storyIndex) {
-                            detectVerticalDragGestures { change, dragAmount ->
-                                if (dragAmount > 60f) {
+                            var totalDrag = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { totalDrag = 0f }
+                            ) { change, dragAmount ->
+                                totalDrag += dragAmount
+                                if (totalDrag > 60f) {
                                     change.consume()
                                     viewerIndex = null
                                 }

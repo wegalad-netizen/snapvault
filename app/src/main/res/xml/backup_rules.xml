@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Cookies and the persisted download queue are encrypted with a device-bound
+     Android Keystore key: they cannot be decrypted after a restore, and the
+     signed URLs must never leave the device in a cloud backup. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="snapvault_cookies.xml" />
+    <exclude domain="sharedpref" path="snapvault_downloads.xml" />
+</full-backup-content>

@@ -6,13 +6,16 @@ import com.vidgrab.app.data.FormatOption
 import com.vidgrab.app.data.Platform
 import com.vidgrab.app.data.VideoInfo
 import com.vidgrab.app.network.Net
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
+import kotlin.coroutines.coroutineContext
 
 object TikTokExtractor {
 
-    private val cookieStore = mutableMapOf<String, String>()
+    // Concurrent extractions (UI + DownloadService link refresh) must not corrupt this.
+    private val cookieStore = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun cookieHeader(): String? {
         if (cookieStore.isEmpty()) return null
@@ -55,27 +58,29 @@ object TikTokExtractor {
     }
 
     /** Solves TikTok's proof-of-work WAF challenge. Returns true if a challenge was present. */
-    private fun solveChallenge(html: String): Boolean {
+    private suspend fun solveChallenge(html: String): Boolean {
         val cs = attrClass(html, "cs") ?: return false
         val wci = attrClass(html, "wci") ?: return false
         val rci = attrClass(html, "rci")
         val rs = attrClass(html, "rs")
         val rsId = attrClass(html, "rs_id")
 
-        val data = JSONObject(String(Base64.getDecoder().decode(cs), Charsets.UTF_8))
+        fun malformed(): Nothing = throw ExtractionException("TikTok verification challenge was malformed")
+        val data = runCatching {
+            JSONObject(String(Base64.getDecoder().decode(cs), Charsets.UTF_8))
+        }.getOrElse { malformed() }
         val v = data.optJSONObject("v") ?: return false
-        val prefix = Base64.getDecoder().decode(v.optString("a"))
-        val expectedHex = Base64.getDecoder().decode(v.optString("c"))
-            .joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        val prefix = runCatching { Base64.getDecoder().decode(v.optString("a")) }.getOrElse { malformed() }
+        val expected = runCatching { Base64.getDecoder().decode(v.optString("c")) }.getOrElse { malformed() }
 
         val digest = MessageDigest.getInstance("SHA-256")
         var found: Int? = null
         for (i in 0..1_000_000) {
+            if (i and 0xFF == 0) coroutineContext.ensureActive()
             digest.reset()
             digest.update(prefix)
             val h = digest.digest(i.toString().toByteArray(Charsets.UTF_8))
-            val hex = h.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-            if (hex == expectedHex) { found = i; break }
+            if (h.contentEquals(expected)) { found = i; break }
         }
         val answer = found ?: throw ExtractionException("TikTok verification challenge could not be solved")
         data.put("d", Base64.getEncoder().encodeToString(answer.toString().toByteArray(Charsets.UTF_8)))
@@ -86,7 +91,7 @@ object TikTokExtractor {
         return true
     }
 
-    private fun fetchPage(url: String): Page {
+    private suspend fun fetchPage(url: String): Page {
         var page = fetchOnce(url)
         if (page.html.contains("id=\"cs\"")) {
             if (solveChallenge(page.html)) {
