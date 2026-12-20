@@ -9,12 +9,15 @@ import com.vidgrab.app.extractors.TikTokExtractor
 import com.vidgrab.app.extractors.UrlUtils
 import com.vidgrab.app.extractors.decodeHtmlEntities
 import com.vidgrab.app.extractors.unescapeEmbeddedJson
+import com.vidgrab.app.ui.scanStatusesUnder
 import com.vidgrab.app.update.Updater
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 
 class ParserTests {
 
@@ -108,5 +111,33 @@ class ParserTests {
     fun fileNameSanitizing() {
         assertEquals("a_b_c", sanitizeFileName("a/b:c"))
         assertEquals("video", sanitizeFileName("   "))
+    }
+
+    @Test
+    fun whatsAppStatusesIncludePerAccountFolders() {
+        val ext = Files.createTempDirectory("wa-status").toFile()
+        try {
+            fun touch(rel: String): File {
+                val f = File(ext, rel)
+                f.parentFile?.mkdirs()
+                f.writeBytes(byteArrayOf(1, 2, 3))
+                return f
+            }
+            val business = touch("Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses/biz.mp4")
+            val personal = touch("Android/media/com.whatsapp/WhatsApp/accounts/1006/Media/.Statuses/personal.mp4")
+            val legacy = touch("WhatsApp/Media/.Statuses/legacy.jpg")
+            touch("Android/media/com.whatsapp/WhatsApp/accounts/1006/Media/.Statuses/.nomedia")
+            val found = scanStatusesUnder(ext)
+            val paths = found.map { it.path }.toSet()
+            assertTrue(paths.contains(business.absolutePath))
+            assertTrue(paths.contains(personal.absolutePath))
+            assertTrue(paths.contains(legacy.absolutePath))
+            assertFalse(found.any { it.name == ".nomedia" })
+            val personalFile = found.first { it.name == "personal.mp4" }
+            assertTrue(personalFile.isVideo)
+            assertTrue(personalFile.mimeType.startsWith("video/"))
+        } finally {
+            ext.deleteRecursively()
+        }
     }
 }

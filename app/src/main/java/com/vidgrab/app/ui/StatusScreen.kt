@@ -1,5 +1,6 @@
 package com.vidgrab.app.ui
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -70,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.activity.ComponentActivity
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import coil.compose.AsyncImage
@@ -587,11 +589,25 @@ private class StatusVideoHolder {
     var view: VideoView? = null
 }
 
+private fun statusContentUri(context: Context, file: StatusFile): Uri? = runCatching {
+    FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        File(file.path)
+    )
+}.getOrNull()
+
 private fun shareStatusFile(context: Context, file: StatusFile) {
-    val uri = Uri.fromFile(File(file.path))
+    // file:// URIs throw FileUriExposedException across apps on Android 7+; use the FileProvider.
+    val uri = statusContentUri(context, file)
+    if (uri == null) {
+        context.showToast("Cannot share this status")
+        return
+    }
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = file.mimeType.ifBlank { if (file.isVideo) "video/*" else "image/*" }
         putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newUri(context.contentResolver, file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     try {
@@ -630,7 +646,11 @@ private fun openAllFilesSettings(context: Context) {
 }
 
 private fun openStatusImage(context: Context, file: StatusFile) {
-    val uri = Uri.fromFile(File(file.path))
+    val uri = statusContentUri(context, file)
+    if (uri == null) {
+        context.showToast("Cannot open this status")
+        return
+    }
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, file.mimeType.ifBlank { "image/*" })
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

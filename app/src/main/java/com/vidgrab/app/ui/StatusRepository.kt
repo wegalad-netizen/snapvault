@@ -20,30 +20,47 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-fun statusRoots(context: Context): List<File> {
-    val ext = Environment.getExternalStorageDirectory()
-    val roots = mutableListOf<File>()
-    for (pkg in listOf("com.whatsapp", "com.whatsapp.wpp", "com.whatsapp.w4b", "com.gbwhatsapp")) {
-        for (folder in listOf("WhatsApp", "WhatsApp Business")) {
-            for (suffix in listOf(".Status", ".Statuses", "Status", "Statuses")) {
-                roots.add(File(ext, "Android/media/$pkg/$folder/Media/$suffix"))
+fun statusRoots(context: Context): List<File> =
+    statusRootsUnder(Environment.getExternalStorageDirectory())
+
+/**
+ * Candidate status folders under [ext] (normally the shared storage root).
+ * Newer WhatsApp builds keep each account's media in
+ * `WhatsApp/accounts/<id>/Media/.Statuses` (and the same under `Android/media`),
+ * while WhatsApp Business still uses the flat `Media/.Statuses` layout — scan both.
+ */
+internal fun statusRootsUnder(ext: File): List<File> {
+    val suffixes = listOf(".Status", ".Statuses", "Status", "Statuses")
+    val roots = LinkedHashSet<File>()
+    fun addBase(base: File) {
+        for (suffix in suffixes) roots.add(File(base, "Media/$suffix"))
+        val accounts = File(base, "accounts")
+        accounts.listFiles()?.forEach { account ->
+            if (account.isDirectory) {
+                for (suffix in suffixes) roots.add(File(account, "Media/$suffix"))
             }
         }
     }
-    for (base in listOf("WhatsApp", "WhatsApp Business")) {
-        for (suffix in listOf(".Statuses", ".Status", "Statuses", "Status")) {
-            roots.add(File(ext, "$base/Media/$suffix"))
+    for (pkg in listOf("com.whatsapp", "com.whatsapp.wpp", "com.whatsapp.w4b", "com.gbwhatsapp")) {
+        for (folder in listOf("WhatsApp", "WhatsApp Business")) {
+            addBase(File(ext, "Android/media/$pkg/$folder"))
         }
     }
-    return roots
+    for (base in listOf("WhatsApp", "WhatsApp Business")) {
+        addBase(File(ext, base))
+    }
+    return roots.toList()
 }
 
-fun scanStatuses(context: Context): List<StatusFile> {
+fun scanStatuses(context: Context): List<StatusFile> =
+    scanStatusesUnder(Environment.getExternalStorageDirectory())
+
+internal fun scanStatusesUnder(extRoot: File): List<StatusFile> {
     val videoExts = setOf("mp4", "3gp", "mkv", "webm")
     val imageExts = setOf("jpg", "jpeg", "png", "webp")
     val seen = mutableSetOf<String>()
     val result = mutableListOf<StatusFile>()
-    for (root in statusRoots(context)) {
+    for (root in statusRootsUnder(extRoot)) {
         if (!root.isDirectory) continue
         val listing = root.listFiles() ?: continue
         for (file in listing) {
@@ -67,8 +84,9 @@ fun scanStatuses(context: Context): List<StatusFile> {
                     }
                 }.getOrDefault(0L)
             }
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-                ?: if (isVideo) "video/*" else "image/*"
+            val mime = runCatching {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            }.getOrNull() ?: if (isVideo) "video/*" else "image/*"
             result.add(
                 StatusFile(
                     path = file.absolutePath,

@@ -3,4 +3,8 @@
     <cache-path name="updates" path="updates/" />
     <cache-path name="cache" path="." />
     <files-path name="files" path="." />
+    <!-- Status files stay in shared storage; share them via content:// URIs. -->
+    <external-path name="android_media" path="Android/media/" />
+    <external-path name="whatsapp_legacy" path="WhatsApp/" />
+    <external-path name="whatsapp_business_legacy" path="WhatsApp Business/" />
 </paths>
